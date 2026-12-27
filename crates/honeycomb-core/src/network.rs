@@ -3,9 +3,12 @@ use std::net::SocketAddr;
 /// Relative to the build directory. One UTF-8 loopback address per route, in order.
 pub const ENDPOINTS_FILE: &str = ".honeycomb/endpoints";
 
+/// How the local listener forwards traffic to its destination.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Protocol {
+    /// Forward a byte stream.
     Tcp,
+    /// Forward datagrams from one local sender.
     Udp,
     /// HTTP/1.1 CONNECT for an exact ASCII host:port. The tunnel payload is opaque.
     Connect(String),
@@ -14,7 +17,9 @@ pub enum Protocol {
 /// Only the trusted host chooses and resolves destinations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
+    /// Fixed remote IP address and port.
     pub target: SocketAddr,
+    /// Transport accepted by this listener.
     pub protocol: Protocol,
     /// Concurrent streams, or exactly one sender for UDP.
     pub slots: usize,

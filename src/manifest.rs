@@ -4,7 +4,9 @@ use std::io;
 /// The host obtains both values from its trusted manifest.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Blob {
+    /// Expected SHA-256 digest of the complete object.
     pub sha256: [u8; 32],
+    /// Exact length of this object in bytes.
     pub bytes: u64,
 }
 

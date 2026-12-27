@@ -37,3 +37,10 @@ Thumbs.db
 *.pem
 *.p8
 *.jks
+
+/docs/node_modules/
+/docs/.next/
+/docs/out/
+/docs/.source/
+/docs/next-env.d.ts
+/docs/content/api/

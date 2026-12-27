@@ -11,11 +11,16 @@ use crate::{Blob, CachedBlob, WindowsSandbox, WindowsSession, manifest, process}
 
 const WORKER: &str = "content.exe";
 
+/// Cache capacity and per-operation limits for content workers.
 #[derive(Clone, Copy, Debug)]
 pub struct ContentLimits {
+    /// Maximum total size of indexed objects.
     pub cache_bytes: u64,
+    /// Maximum size of a single download.
     pub download_bytes: u64,
+    /// Maximum expanded size, counting repeated entries.
     pub unpack_bytes: u64,
+    /// Maximum number of entries in one archive.
     pub entries: u32,
     /// Per worker, starting after launch.
     pub timeout: Duration,
@@ -23,8 +28,11 @@ pub struct ContentLimits {
 
 /// One HTTPS origin and request selected by the host. No cookies or credentials.
 pub struct Download<'a> {
+    /// Resolved address and port for the broker.
     pub target: SocketAddr,
+    /// DNS name for CONNECT, TLS verification and the HTTP Host header.
     pub hostname: &'a str,
+    /// Request path beginning with a slash.
     pub path: &'a str,
     /// A host-controlled DER root replaces the public roots for this request.
     pub private_root: Option<&'a Path>,
@@ -87,6 +95,7 @@ impl ContentStore {
         self.cache.prune(keep)
     }
 
+    /// Verify the cached bytes against the manifest and pin a matching object.
     /// A missing file releases its indexed space immediately.
     ///
     /// # Errors
@@ -95,6 +104,8 @@ impl ContentStore {
         self.cache.lookup(blob)
     }
 
+    /// Delete one object and release its cache space.
+    ///
     /// # Errors
     /// Fails if missing, pinned or unsafe to remove.
     pub fn remove(&mut self, blob: Blob) -> io::Result<()> {

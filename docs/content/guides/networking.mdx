@@ -1,0 +1,77 @@
+---
+title: Networking
+icon: Network
+---
+
+## Host
+
+[`SandboxPolicy::Restricted`](/api/sandbox/#sandboxpolicy) takes a staged build, the verified [transport helper](/installation/#optional-helpers) and an ordered list of routes. The host resolves each destination to an IP address and port before launch.
+
+A client that downloads assets and exchanges datagrams with the same server can use two listeners on the same remote port.
+
+```rust
+use std::net::SocketAddr;
+
+use honeycomb::{Protocol, Route};
+
+pub fn server_routes(server: SocketAddr) -> [Route; 2] {
+    [
+        Route {
+            target: server,
+            protocol: Protocol::Tcp,
+            slots: 2,
+        },
+        Route {
+            target: server,
+            protocol: Protocol::Udp,
+            slots: 1,
+        },
+    ]
+}
+```
+
+The [slot limit](/api/networking/#max_slots) counts concurrent streams and UDP senders. These two listeners use three slots. Each UDP route requires exactly one.
+
+## Client
+
+[`ENDPOINTS_FILE`](/api/networking/#endpoints_file) points to `.honeycomb/endpoints` in the working directory. It contains one UTF-8 socket address per route. The host sees the same list through `session.endpoints()?`.
+
+For the routes above, the first address accepts TCP and the second accepts UDP. Read the file again after each launch. Listener ports are assigned per session.
+
+```rust
+use std::fs;
+use std::net::{SocketAddr, TcpStream, UdpSocket};
+use std::time::Duration;
+
+use honeycomb::ENDPOINTS_FILE;
+
+pub fn connect(
+    timeout: Duration,
+) -> Result<(TcpStream, UdpSocket), Box<dyn std::error::Error>> {
+    let endpoints = fs::read_to_string(ENDPOINTS_FILE)?;
+    let mut lines = endpoints.lines();
+    let (Some(tcp), Some(udp), None) =
+        (lines.next(), lines.next(), lines.next())
+    else {
+        return Err("Expected one TCP route and one UDP route".into());
+    };
+    let tcp: SocketAddr = tcp.parse()?;
+    let udp: SocketAddr = udp.parse()?;
+
+    let stream = TcpStream::connect_timeout(&tcp, timeout)?;
+    let socket = UdpSocket::bind(SocketAddr::new(udp.ip(), 0))?;
+    socket.connect(udp)?;
+    Ok((stream, socket))
+}
+```
+
+## Route restrictions
+
+- TCP and CONNECT cannot share a remote socket address. CONNECT accepts only the configured ASCII `host:port`. The client handles TLS inside the tunnel.
+- Rejected destinations include loopback, private IPv4 addresses and ports `0`, `53`, `853`, `5353` and `5355`.
+
+## Connectivity loss
+
+[`Paused`](/api/networking/#networkstate) suspends forwarding until all original routes are available. An established stream may time out during the pause. Reconnect to the same local listener if the session survives.
+
+`Online` means the broker permits forwarding. The remote service may still be unreachable.

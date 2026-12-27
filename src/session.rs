@@ -23,6 +23,7 @@ use crate::{disk, files::Files, process};
 #[path = "../tests/unit/session/mod.rs"]
 mod tests;
 
+/// Owns the client, its helpers and the temporary workspace.
 #[must_use]
 pub struct WindowsSession {
     signals: Arc<control::Signals>,
@@ -137,12 +138,16 @@ impl WindowsSession {
         Err(io::Error::new(io::ErrorKind::InvalidData, message))
     }
 
+    /// Read the current forwarding state without waiting for a connection.
+    ///
     /// # Errors
     /// Fails if Windows cannot query the client process.
     pub fn network_state(&self) -> io::Result<NetworkState> {
         self.signals.network(&self.process)
     }
 
+    /// Poll for the cause of termination without removing the workspace.
+    ///
     /// # Errors
     /// Fails if Windows cannot query the client exit status.
     pub fn exit_reason(&self) -> io::Result<Option<ExitReason>> {
@@ -159,6 +164,8 @@ impl WindowsSession {
             .wait(&self.process, process::finite_timeout(timeout)?)
     }
 
+    /// Get a handle for monitoring or stopping the client from another thread.
+    ///
     /// # Errors
     /// Fails if the process handle cannot be duplicated.
     pub fn control(&self) -> io::Result<SessionControl> {

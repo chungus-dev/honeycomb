@@ -1,0 +1,27 @@
+---
+title: Installation
+icon: Download
+---
+
+Windows 10 version 1709 or later (x64). Run the host without elevation. Both Windows Firewall and the Base Filtering Engine must be running.
+
+```toml title="Cargo.toml"
+[dependencies]
+honeycomb = { path = "../honeycomb" }
+```
+
+## Optional helpers
+
+| Feature                                      | Required binaries                                     |
+| -------------------------------------------- | ----------------------------------------------------- |
+| [Restricted networking](/guides/networking/) | `honeycomb-transport.exe`                             |
+| [Guarded desktop](/guides/desktop/)          | `honeycomb-desktop.exe`                               |
+| [Content store](/guides/content/)            | `honeycomb-content.exe` and `honeycomb-transport.exe` |
+
+Build the helpers from the same checkout as the library.
+
+```powershell
+cargo build --workspace --bins --release --locked
+```
+
+Install the binaries from `target/release` in a directory the client cannot modify. Pass their verified absolute paths to the host.

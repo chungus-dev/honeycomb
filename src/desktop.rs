@@ -19,6 +19,7 @@ use windows_sys::Win32::System::StationsAndDesktops::{
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
+/// Select where the client can create windows and receive input.
 #[derive(Clone, Debug)]
 pub enum DesktopMode {
     /// Block Win32k calls. GUI-dependent programs may fail to load.

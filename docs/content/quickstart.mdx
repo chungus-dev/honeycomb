@@ -1,0 +1,58 @@
+---
+title: Quickstart
+description: Run a settings migration offline and collect the updated file.
+icon: Terminal
+---
+
+## Stage a working copy
+
+The migration tool edits the file passed as its first argument. Honeycomb copies the executable and the settings into separate directories. Only the copy in `data` is writable.
+
+```rust
+use std::path::Path;
+use std::time::Duration;
+
+use honeycomb::{
+    DesktopMode, FileArea, Launch, SandboxPolicy, StagedFile, WindowsSandbox,
+};
+
+pub fn migrate_settings(
+    tool: &Path,
+    settings: &Path,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let host = WindowsSandbox::new("settings.migration", DesktopMode::Hidden)?;
+    let executable = Path::new("migrate.exe");
+    let config = Path::new("settings.json");
+    let policy = SandboxPolicy::OfflineStaged {
+        executable,
+        arguments: &["../data/settings.json"],
+        files: &[
+            StagedFile {
+                source: tool,
+                destination: executable,
+                area: FileArea::Build,
+            },
+            StagedFile {
+                source: settings,
+                destination: config,
+                area: FileArea::Data,
+            },
+        ],
+        max_bytes: 64 * 1024 * 1024,
+    };
+
+    let session = Launch::default().start(&host, &policy)?;
+    let mut files = session.finish_with_files(
+        &[config],
+        64 * 1024,
+        Duration::from_secs(30),
+    )?;
+    files.pop().ok_or_else(|| "Missing settings".into())
+}
+```
+
+## Commit the change
+
+[`finish_with_files`](/api/session/#windowssessionfinish_with_files) waits for a successful exit, reads the requested files and removes the workspace. Calling `stop` or collecting the exit status with `try_wait` first would discard the result.
+
+The returned bytes may still contain the original settings. Check the schema version and allowed keys before replacing the host file.

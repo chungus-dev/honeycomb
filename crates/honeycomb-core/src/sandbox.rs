@@ -14,18 +14,22 @@ pub enum FileArea {
     Data,
 }
 
+/// One file to copy before the client starts.
 #[derive(Clone, Copy, Debug)]
 pub struct StagedFile<'a> {
     /// Absolute local source selected by the trusted host.
     pub source: &'a Path,
     /// Relative file name within the chosen area.
     pub destination: &'a Path,
+    /// Determines the destination root and client permissions.
     pub area: FileArea,
 }
 
+/// Executable, arguments and resources for one launch.
 pub enum SandboxPolicy<'a> {
     /// Run a verified, host-protected executable in place.
     Offline {
+        /// Absolute local path accessible to the client.
         executable: &'a Path,
         arguments: &'a [&'a str],
     },
@@ -40,6 +44,7 @@ pub enum SandboxPolicy<'a> {
     },
     /// A staged offline client with explicit loopback routes through a trusted broker.
     Restricted {
+        /// Relative path of the executable in the build area.
         executable: &'a Path,
         arguments: &'a [&'a str],
         files: &'a [StagedFile<'a>],
@@ -47,18 +52,25 @@ pub enum SandboxPolicy<'a> {
         max_bytes: u64,
         /// Absolute path to the host's verified honeycomb-transport binary.
         helper: &'a Path,
+        /// Listeners are assigned in this order.
         routes: &'a [crate::Route],
     },
 }
 
+/// Temporary directories owned by one session.
 #[derive(Clone, Copy, Debug)]
 pub struct SessionPaths<'a> {
+    /// Client working directory and staged executable files.
     pub read_only_build: &'a Path,
+    /// Read-only copies of input files.
     pub read_only_input: &'a Path,
+    /// Working data to collect before cleanup.
     pub writable_session: &'a Path,
 }
 
+/// Backend that prepares a process under the requested policy.
 pub trait Sandbox {
+    /// Owner returned by a successful launch.
     type Session: SandboxSession;
 
     /// Apply and verify every restriction before returning the one-shot start operation.
@@ -91,11 +103,16 @@ pub trait SandboxSession: Send {
     fn stop(&mut self) -> io::Result<()>;
 }
 
+/// The launch phase that failed.
 #[derive(Debug)]
 pub enum SandboxError {
+    /// Cancellation won before the client started.
     Cancelled,
+    /// The requested policy could not be enforced.
     PolicyDenied(io::Error),
+    /// Setup failed before the launch decision.
     Prepare(io::Error),
+    /// The prepared client could not be started.
     Start(io::Error),
 }
 

@@ -4,10 +4,14 @@ use std::io;
 
 use crate::Blob;
 
+/// Snapshot of the application cache index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CacheUsage {
+    /// Sum of indexed object sizes.
     pub used_bytes: u64,
+    /// Configured cache capacity.
     pub limit_bytes: u64,
+    /// Number of distinct cached objects.
     pub objects: usize,
 }
 
