@@ -1,0 +1,14 @@
+{
+  "pages": [
+    "---Getting started---",
+    "index",
+    "installation",
+    "quickstart",
+    "---Guides---",
+    "...guides",
+    "---API reference---",
+    "...api",
+    "---Security---",
+    "...security"
+  ]
+}

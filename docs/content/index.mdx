@@ -1,0 +1,19 @@
+---
+title: Introduction
+description: Honeycomb runs Windows programs in an AppContainer. A Rust host sets the file, network and desktop permissions for each session.
+icon: BookOpen
+---
+
+## Launch policies
+
+| [Policy](/api/sandbox/#sandboxpolicy) | Executable  | Network         |
+| ------------------------------------- | ----------- | --------------- |
+| `Offline`                             | In place    | None            |
+| `OfflineStaged`                       | Staged copy | None            |
+| `Restricted`                          | Staged copy | Explicit routes |
+
+In `Restricted` mode, the client connects to [local endpoints](/guides/networking/#client). Honeycomb does not redirect existing connections.
+
+## Session lifetime
+
+The host owns the [session](/guides/sessions/). Its workspace disappears on cleanup. To retain settings or other output, [collect the files before cleanup](/quickstart/). The [content cache](/guides/content/) persists across launches.

@@ -6,8 +6,11 @@ use tokio::time::Instant;
 /// Both directions and all routes share one second of burst credit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NetworkLimits {
+    /// Stream openings per second.
     pub opens_per_second: u32,
+    /// Transport frames per second.
     pub frames_per_second: u32,
+    /// Payload bytes per second across both directions.
     pub bytes_per_second: u32,
 }
 
@@ -22,6 +25,8 @@ impl Default for NetworkLimits {
 }
 
 impl NetworkLimits {
+    /// Check the rates before configuring the sandbox.
+    ///
     /// # Errors
     /// Rates must be positive and the byte budget must fit a full datagram.
     pub fn validate(self) -> io::Result<()> {

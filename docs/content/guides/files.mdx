@@ -1,0 +1,28 @@
+---
+title: Files
+icon: FolderOpen
+---
+
+## Workspace layout
+
+The working directory is `build`, even when the executable lives in a subdirectory. [`session.paths()`](/api/session/#sandboxsessionpaths) gives the host the absolute paths.
+
+| [FileArea](/api/sandbox/#filearea) | Relative to the client | Access           |
+| ---------------------------------- | ---------------------- | ---------------- |
+| `Build`                            | `.`                    | Read and execute |
+| `Input`                            | `../input`             | Read only        |
+| `Data`                             | `../data`              | Read and write   |
+
+## Staging
+
+Each [`StagedFile`](/api/sandbox/#stagedfile) maps an absolute local source to a relative destination. To make `../input/maps/level.bin` visible to the client, use `Input` with destination `maps/level.bin`.
+
+- The executable must match a `Build` destination.
+- Parent directories are created automatically. Duplicate destinations, `..` and absolute destinations are rejected.
+- `max_bytes` covers the complete copy, including the transport helper for `Restricted`. Files staged into `Data` also count toward the [disk budget](/guides/limits/#disk).
+
+## Collecting output
+
+[`finish_with_files`](/api/session/#windowssessionfinish_with_files) takes paths relative to `Data`. It returns bytes in request order. The size limit applies to the sum of all requested files. A missing, unsafe or oversized file fails the whole request.
+
+See [Quickstart](/quickstart/) for a settings migration.

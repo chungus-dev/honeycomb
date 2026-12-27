@@ -1,0 +1,18 @@
+---
+title: Limitations
+icon: ShieldExclamationPoint
+---
+
+## Host trust
+
+The boundary depends on Windows, the host and the helper binaries. Keep the helpers and their dependencies outside client-writable directories. A digest only establishes that content matches the manifest. The host must authenticate the manifest separately.
+
+## Data exposure
+
+An allowed server can receive anything the client can read and relay it elsewhere. This includes arguments, staged settings and files already readable by AppContainers. Keep credentials in the host.
+
+A [shared desktop](/guides/desktop/) can expose screen contents. A guarded desktop receives whatever the user types while it is visible.
+
+## Client output
+
+A successful exit says nothing about the contents of a returned file. Validate [collected settings](/quickstart/#commit-the-change) before saving them. Keep executable paths, trusted origins and helper selection under host control.

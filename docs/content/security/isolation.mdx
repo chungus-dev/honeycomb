@@ -1,0 +1,18 @@
+---
+title: Isolation
+icon: ShieldCheck
+---
+
+## Before launch
+
+Honeycomb creates the client suspended in a fresh AppContainer. The host checks the container SID and requires low or untrusted integrity, zero capabilities, no elevation and no UI access. A failed check aborts the launch.
+
+The client job permits one active process. It restricts clipboard access, desktop switching and changes to display settings. [`limits_input_injection`](/api/sandbox/#windowssandboxlimits_input_injection) reports whether Windows accepts the additional restriction on synthetic input.
+
+## Files
+
+Staging grants access to copies. The original files keep their permissions. Windows ACLs still determine which resources the client can reach outside the [workspace](/guides/files/).
+
+## Network
+
+Honeycomb checks the filtering services and rejects a client profile with a loopback exemption. In [`Restricted`](/guides/networking/) sessions, the client and transport helper share a container. The host broker owns the remote sockets and fixes their destinations before the client starts.

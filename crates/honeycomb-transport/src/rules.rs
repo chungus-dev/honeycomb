@@ -3,6 +3,7 @@ use std::net::SocketAddr;
 
 use honeycomb_core::{Protocol, Route};
 
+/// Maximum combined slot count across all routes in a session.
 pub const MAX_SLOTS: usize = 16;
 
 pub(super) fn validate(routes: &[Route]) -> io::Result<()> {

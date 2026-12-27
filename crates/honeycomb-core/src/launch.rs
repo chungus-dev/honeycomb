@@ -3,18 +3,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{Sandbox, SandboxError, SandboxPolicy};
 
+/// A single launch attempt. Use `Launch::default()` for each new client.
 #[derive(Default)]
 pub struct Launch {
     // The flag arbitrates start vs. cancellation. No resources cross threads.
     decided: Arc<AtomicBool>,
 }
 
+/// A cancellation handle for a pending launch.
 #[derive(Clone)]
 pub struct CancelLaunch {
     decided: Arc<AtomicBool>,
 }
 
 impl Launch {
+    /// Get a handle that another thread can use during preparation.
     #[must_use]
     pub fn cancel_handle(&self) -> CancelLaunch {
         CancelLaunch {

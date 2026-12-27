@@ -1,0 +1,149 @@
+@import "tailwindcss";
+@import "fumadocs-ui/css/neutral.css";
+@import "fumadocs-ui/css/preset.css";
+
+@theme inline {
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+:root {
+  --color-fd-background: #fdfdfc;
+  --color-fd-foreground: #20201e;
+  --color-fd-muted-foreground: #62625d;
+  --color-fd-border: #e4e4df;
+  --color-fd-primary: #885815;
+  --color-fd-card: #fff;
+  --color-fd-secondary: #f4f4f1;
+  --color-fd-muted: #f5f5f2;
+  --color-fd-accent: #f1f0eb;
+  --color-fd-accent-foreground: #292925;
+  --fd-layout-width: 90rem;
+}
+.dark {
+  --color-fd-background: #141515;
+  --color-fd-foreground: #ebebe8;
+  --color-fd-muted-foreground: #a7a9a7;
+  --color-fd-border: #303231;
+  --color-fd-primary: #dbb477;
+  --color-fd-card: #1a1b1b;
+  --color-fd-secondary: #202121;
+  --color-fd-muted: #202121;
+  --color-fd-accent: #262726;
+  --color-fd-accent-foreground: #fafaf7;
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 18px;
+  letter-spacing: -0.7px;
+  font-weight: 600;
+}
+#nd-page h1 {
+  font-size: clamp(2rem, 4vw, 2.4rem);
+  letter-spacing: -0.045em;
+  font-weight: 600;
+  line-height: 1.13;
+}
+#nd-page h2 {
+  margin-top: 1.75em;
+  margin-bottom: 0.75em;
+  letter-spacing: -0.025em;
+  font-weight: 600;
+}
+.section-name {
+  color: var(--color-fd-muted-foreground);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.15;
+}
+#nd-page h3 {
+  margin-top: 2rem;
+  overflow-wrap: anywhere;
+  letter-spacing: -0.02em;
+}
+#nd-page table {
+  font-size: 0.9375rem;
+}
+#nd-page td {
+  vertical-align: top;
+}
+@media (max-width: 570px) {
+  #nd-page table {
+    font-size: 0.875rem;
+  }
+  #nd-page :is(th, td) {
+    padding: 0.5rem;
+  }
+}
+#nd-page > h1 + p {
+  margin-bottom: 1.25rem;
+}
+#nd-page .prose > :first-child {
+  margin-top: 0;
+}
+#nd-page p:has(> a[href*="/blob/"]) {
+  font-size: 0.875rem;
+  color: var(--color-fd-muted-foreground);
+  margin-top: 0.75rem;
+}
+#nd-page p:has(> a[href*="/blob/"]) a {
+  color: var(--color-fd-primary);
+  text-decoration: none;
+}
+#nd-page p:has(> a[href*="/blob/"]) a:hover {
+  text-decoration: underline;
+}
+#nd-page .prose h3 a {
+  font-family: var(--font-geist-mono);
+  font-size: 0.93em;
+}
+
+#nd-sidebar a[data-active="true"] {
+  font-weight: 500;
+  color: var(--color-fd-foreground);
+}
+#nd-sidebar a[data-active="true"] svg {
+  color: var(--color-fd-primary);
+}
+#nd-page .prose :is(td, th) code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+#nd-page .prose :is(td, th) {
+  background: var(--color-fd-background);
+}
+#nd-page .prose a:not([data-card]) {
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: 1px;
+}
+.page-nav {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-top: 1.75rem;
+  border-top: 1px solid var(--color-fd-border);
+  padding-block: 0.75rem;
+  font-size: 0.9375rem;
+  font-weight: 500;
+}
+.page-nav a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 44px;
+  color: var(--color-fd-muted-foreground);
+}
+.page-nav a[rel="next"] {
+  margin-left: auto;
+  text-align: right;
+}
+.page-nav svg {
+  flex: none;
+}
+.page-nav a:hover,
+.page-nav a:focus-visible {
+  color: var(--color-fd-primary);
+}

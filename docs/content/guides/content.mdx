@@ -1,0 +1,22 @@
+---
+title: Content cache
+icon: Package
+---
+
+## Cache identity
+
+The cache belongs to the application ID. Only one [`ContentStore`](/api/content/#contentstore) can write to it at a time. Opening the store requires paths to the [content and transport helpers](/installation/#optional-helpers).
+
+A [`Blob`](/api/content/#blob) pairs an exact byte length with a SHA-256 digest from a trusted manifest. A new URL for the same object does not require another download.
+
+## Fetch and unpack
+
+[`fetch`](/api/content/#contentstorefetch) checks the cache first. On a miss, the worker connects to `Download::target` over a single CONNECT route. `hostname` supplies the TLS identity. A private DER root replaces the public roots for that request.
+
+[`unpack`](/api/content/#contentstoreunpack) runs offline. If every expected object is cached, it skips extraction. Duplicate manifest entries count against the unpack budget, even though the cache stores each digest once.
+
+## Retention
+
+[`lookup`](/api/content/#contentstorelookup) verifies and pins an object. `objects()` lists index entries without reading their contents. Keep the `CachedBlob` alive until launch when staging it with `input()`.
+
+`prune(keep)` removes unpinned objects outside the retained set. To release an old build, drop its handles before pruning. If pruning fails, earlier deletions stand.

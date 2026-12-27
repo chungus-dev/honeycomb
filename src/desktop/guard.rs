@@ -34,12 +34,16 @@ fn event(name: Option<&str>) -> io::Result<OwnedHandle> {
 pub struct CancelPresentation(Arc<OwnedHandle>);
 
 impl CancelPresentation {
+    /// Create an unsignalled event for one presentation.
+    ///
     /// # Errors
     /// Fails if Windows cannot allocate an event.
     pub fn new() -> io::Result<Self> {
         Ok(Self(Arc::new(event(None)?)))
     }
 
+    /// End the presentation without stopping the client.
+    ///
     /// # Errors
     /// Fails if Windows cannot signal the event.
     pub fn cancel(&self) -> io::Result<()> {
