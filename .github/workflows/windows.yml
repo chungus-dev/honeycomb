@@ -25,17 +25,31 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy --release --workspace --all-targets --locked -- -D warnings
       - run: cargo build --workspace --bins --release --locked
-      - name: Test all crates
-        env:
-          HONEYCOMB_TEST_HELPER: ${{ runner.temp }}\honeycomb-transport.exe
-          HONEYCOMB_TEST_CONTENT: ${{ runner.temp }}\honeycomb-content.exe
+      - name: Test all crates as a standard user
         run: |
-          $server = [uri]$env:GITHUB_SERVER_URL
-          $env:HONEYCOMB_TEST_SERVER = "$($server.Host):$($server.Port)"
-          $env:HONEYCOMB_TEST_CLIPBOARD = [guid]::NewGuid().ToString()
-          Set-Clipboard -Value $env:HONEYCOMB_TEST_CLIPBOARD
-          Copy-Item target/release/honeycomb-transport.exe $env:HONEYCOMB_TEST_HELPER
-          Copy-Item target/release/honeycomb-content.exe $env:HONEYCOMB_TEST_CONTENT
-          cargo test --workspace --all-targets --release --locked -- --include-ignored --test-threads=4
+          $suite = Join-Path $env:ProgramData "Honeycomb-$([guid]::NewGuid())"
+          $tests = New-Item -ItemType Directory -Path "$suite\tests" -Force
+          $build = cargo test --workspace --all-targets --release --locked --no-run --message-format=json-render-diagnostics
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $build | ConvertFrom-Json | Where-Object { $_.profile.test -and $_.executable } |
+            ForEach-Object { Copy-Item $_.executable $tests.FullName }
+          Copy-Item tests/windows.ps1,target/release/honeycomb-transport.exe,target/release/honeycomb-content.exe $suite
+
+          # Hosted Windows runners are administrators. The sandbox rejects elevated clients.
+          $password = ConvertTo-SecureString "Hc!9$([guid]::NewGuid())" -AsPlainText -Force
+          $user = New-LocalUser -Name HoneycombTest -Password $password
+          try {
+            Add-LocalGroupMember -SID S-1-5-32-545 -Member $user
+            $credential = [pscredential]::new(".\$($user.Name)", $password)
+            $server = [uri]$env:GITHUB_SERVER_URL
+            $job = Start-Process "$PSHOME\pwsh.exe" -Credential $credential -LoadUserProfile -WorkingDirectory $suite `
+              -ArgumentList '-NoProfile', '-NonInteractive', '-File', '.\windows.ps1', "$($server.Host):$($server.Port)" `
+              -RedirectStandardOutput "$suite\stdout.log" -RedirectStandardError "$suite\stderr.log" -Wait -PassThru
+            Get-Content "$suite\stdout.log", "$suite\stderr.log"
+            exit $job.ExitCode
+          } finally {
+            Remove-LocalUser -InputObject $user
+            Remove-Item $suite -Recurse -Force
+          }
