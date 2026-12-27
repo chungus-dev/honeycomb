@@ -5,6 +5,7 @@
 
   <p>A lightweight sandbox for isolated execution.</p>
 
+  <a href="https://chungus-dev.github.io/honeycomb/">Documentation</a> ·
   <a href="LICENSE">0BSD License</a>
 </div>
 
