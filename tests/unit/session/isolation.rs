@@ -3,8 +3,9 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::{env, fs, io};
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
-    INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+    CompareObjectHandles, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED,
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND};
@@ -14,11 +15,40 @@ use windows_sys::Win32::System::Registry::{
     REG_OPTION_VOLATILE, RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegOpenKeyExW,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, OpenProcess, PROCESS_DUP_HANDLE, PROCESS_TERMINATE, PROCESS_VM_READ,
-    PROCESS_VM_WRITE, SetEvent, WaitForSingleObject,
+    CreateEventW, GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE, PROCESS_TERMINATE,
+    PROCESS_VM_READ, PROCESS_VM_WRITE,
 };
 
 use crate::{process, profile, win32_size};
+
+fn inherited_event(client: &OwnedHandle, event: &OwnedHandle) -> io::Result<bool> {
+    let mut copy = null_mut();
+    // Inherited handles keep their value. An unrelated object can occupy the same slot.
+    // SAFETY: The client is suspended and both handles remain open during the query.
+    let result = unsafe {
+        DuplicateHandle(
+            client.as_raw_handle(),
+            event.as_raw_handle(),
+            GetCurrentProcess(),
+            &raw mut copy,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    if result == 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(ERROR_INVALID_HANDLE.cast_signed()) {
+            return Ok(false);
+        }
+        return Err(error);
+    }
+
+    // SAFETY: DuplicateHandle returned a new local handle to compare with the original.
+    let copy = unsafe { OwnedHandle::from_raw_handle(copy) };
+    // SAFETY: Both objects are held open by the test.
+    Ok(unsafe { CompareObjectHandles(event.as_raw_handle(), copy.as_raw_handle()) } != 0)
+}
 
 #[test]
 fn client_cannot_use_host_process_or_inherit_handles() -> io::Result<()> {
@@ -42,15 +72,6 @@ fn client_cannot_use_host_process_or_inherit_handles() -> io::Result<()> {
                 io::ErrorKind::PermissionDenied
             );
         }
-        let value = usize::from_le_bytes(
-            fs::read("event")?
-                .try_into()
-                .map_err(|_| io::ErrorKind::InvalidData)?,
-        );
-        // SAFETY: SetEvent validates the handle in this process. The host checks its own event.
-        unsafe {
-            SetEvent(value as *mut _);
-        }
         return fs::write("../data/checked", []);
     }
     let attributes = SECURITY_ATTRIBUTES {
@@ -66,16 +87,10 @@ fn client_cannot_use_host_process_or_inherit_handles() -> io::Result<()> {
     // SAFETY: The successful create transferred a handle to this test.
     let event = unsafe { OwnedHandle::from_raw_handle(raw) };
     let client = super::current_test()?;
+    assert!(!inherited_event(&client.session.process, &event)?);
     let build = client.session.paths().read_only_build;
     fs::write(build.join("parent"), std::process::id().to_le_bytes())?;
-    fs::write(build.join("event"), (raw as usize).to_le_bytes())?;
-    super::run_probe(client)?;
-    assert_eq!(
-        // SAFETY: The event stays open until after this nonblocking check.
-        unsafe { WaitForSingleObject(event.as_raw_handle(), 0) },
-        WAIT_TIMEOUT
-    );
-    Ok(())
+    super::run_probe(client)
 }
 
 #[test]
