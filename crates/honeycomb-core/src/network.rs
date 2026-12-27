@@ -1,0 +1,43 @@
+use std::net::SocketAddr;
+
+/// Relative to the build directory. One UTF-8 loopback address per route, in order.
+pub const ENDPOINTS_FILE: &str = ".honeycomb/endpoints";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Protocol {
+    Tcp,
+    Udp,
+    /// HTTP/1.1 CONNECT for an exact ASCII host:port. The tunnel payload is opaque.
+    Connect(String),
+}
+
+/// Only the trusted host chooses and resolves destinations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Route {
+    pub target: SocketAddr,
+    pub protocol: Protocol,
+    /// Concurrent streams, or exactly one sender for UDP.
+    pub slots: usize,
+}
+
+/// Accept only ASCII hostnames with a non-numeric suffix for CONNECT.
+#[must_use]
+pub fn valid_connect_host(host: &str) -> bool {
+    let Some((_, suffix)) = host.rsplit_once('.') else {
+        return false;
+    };
+    host.len() <= 253
+        && suffix.bytes().any(|b| b.is_ascii_alphabetic())
+        && !suffix
+            .strip_prefix("0x")
+            .or_else(|| suffix.strip_prefix("0X"))
+            .is_some_and(|tail| tail.bytes().all(|b| b.is_ascii_hexdigit()))
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}

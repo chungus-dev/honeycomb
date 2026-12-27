@@ -1,0 +1,169 @@
+use std::collections::HashSet;
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+use honeycomb_core::{Protocol, Route};
+
+use crate::{MAX_SLOTS, TRANSPORT_VERSION};
+
+pub const FILE_NAME: &str = "handles";
+const MAX_BYTES: usize = 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Listener {
+    Tcp {
+        ip: IpAddr,
+        proxy: bool,
+        pipes: Vec<usize>,
+    },
+    Udp {
+        ip: IpAddr,
+        pipe: usize,
+    },
+}
+
+fn accept_handle(seen: &mut HashSet<usize>, value: usize) -> bool {
+    // One control pipe plus at most MAX_SLOTS data pipes.
+    seen.len() <= MAX_SLOTS && value != 0 && value != usize::MAX && seen.insert(value)
+}
+
+/// Encode the peer's pipe handles in policy order, keeping remote addresses on the host.
+///
+/// # Errors
+/// Rejects invalid routes, mismatched counts and invalid or repeated handles.
+pub fn encode(control: usize, routes: &[Route], mut pipes: &[usize]) -> io::Result<Vec<u8>> {
+    crate::rules::validate(routes)?;
+    let mut seen = HashSet::new();
+    if !accept_handle(&mut seen, control) || !pipes.iter().all(|&h| accept_handle(&mut seen, h)) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut output = Vec::new();
+    write!(output, "{TRANSPORT_VERSION}\n{control}")?;
+    for route in routes {
+        let family = if route.target.is_ipv4() { 4 } else { 6 };
+        let kind = match route.protocol {
+            Protocol::Tcp => "tcp",
+            Protocol::Connect(_) => "connect",
+            Protocol::Udp => "udp",
+        };
+        let (group, rest) = pipes
+            .split_at_checked(route.slots)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        write!(output, "\n{family} {kind}")?;
+        for handle in group {
+            write!(output, " {handle}")?;
+        }
+        pipes = rest;
+    }
+    if !pipes.is_empty() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(output)
+}
+
+/// Validate the complete handoff before the peer takes ownership of any handle.
+///
+/// # Errors
+/// Rejects invalid, duplicate or excessive handles and incompatible listeners.
+pub fn read(input: impl Read) -> io::Result<(usize, Vec<Listener>)> {
+    let mut spec = String::new();
+    input.take(MAX_BYTES as u64 + 1).read_to_string(&mut spec)?;
+    let mut lines = spec.lines();
+    if spec.len() > MAX_BYTES || lines.next() != Some(TRANSPORT_VERSION) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+
+    let mut seen = HashSet::new();
+    let mut handle = |word: &str| {
+        let value = word
+            .parse::<usize>()
+            .map_err(|_| io::ErrorKind::InvalidData)?;
+        if word.starts_with(['+', '0']) || !accept_handle(&mut seen, value) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(value)
+    };
+    let control = handle(lines.next().ok_or(io::ErrorKind::InvalidData)?)?;
+    let mut listeners = Vec::new();
+    for line in lines {
+        let mut fields = line.split(' ');
+        let ip = match fields.next() {
+            Some("4") => Ipv4Addr::LOCALHOST.into(),
+            Some("6") => Ipv6Addr::LOCALHOST.into(),
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        };
+        let kind = fields.next().ok_or(io::ErrorKind::InvalidData)?;
+        let pipes = fields.map(&mut handle).collect::<io::Result<Vec<_>>>()?;
+        let listener = match (kind, pipes.as_slice()) {
+            ("udp", &[pipe]) => Listener::Udp { ip, pipe },
+            ("tcp" | "connect", [_, ..]) => Listener::Tcp {
+                ip,
+                proxy: kind == "connect",
+                pipes,
+            },
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        };
+        listeners.push(listener);
+    }
+    if listeners.is_empty() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok((control, listeners))
+}
+
+/// One big-endian port per listener, in policy order.
+///
+/// # Errors
+/// Rejects empty or oversized lists and unbound ports.
+pub fn encode_ports(ports: &[u16]) -> io::Result<Vec<u8>> {
+    if !(1..=MAX_SLOTS).contains(&ports.len()) || ports.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut reply = Vec::with_capacity(TRANSPORT_VERSION.len() + size_of_val(ports));
+    reply.extend_from_slice(TRANSPORT_VERSION.as_bytes());
+    for port in ports {
+        reply.extend_from_slice(&port.to_be_bytes());
+    }
+    Ok(reply)
+}
+
+/// The helper supplies only ports. The host chooses each loopback address.
+///
+/// # Errors
+/// Fails on incompatible, incomplete or conflicting listener assignments.
+pub async fn read_endpoints(
+    control: &mut (impl tokio::io::AsyncRead + Unpin),
+    routes: &[Route],
+) -> io::Result<Vec<SocketAddr>> {
+    use tokio::io::AsyncReadExt;
+
+    if !(1..=MAX_SLOTS).contains(&routes.len()) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut version = [0; TRANSPORT_VERSION.len()];
+    control.read_exact(&mut version).await?;
+    if version != TRANSPORT_VERSION.as_bytes() {
+        return Err(io::Error::other("Incompatible Honeycomb transport"));
+    }
+
+    let mut endpoints = Vec::with_capacity(routes.len());
+    let mut seen = HashSet::with_capacity(routes.len());
+    for route in routes {
+        let port = control.read_u16().await?;
+        let ip = if route.target.is_ipv4() {
+            Ipv4Addr::LOCALHOST.into()
+        } else {
+            Ipv6Addr::LOCALHOST.into()
+        };
+        let local = SocketAddr::new(ip, port);
+        if port == 0 || !seen.insert((local, route.protocol == Protocol::Udp)) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        endpoints.push(local);
+    }
+    Ok(endpoints)
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/bootstrap.rs"]
+mod tests;

@@ -1,0 +1,114 @@
+use super::*;
+
+fn mixed_routes() -> io::Result<[Route; 3]> {
+    Ok([
+        Route {
+            target: "192.0.2.1:443".parse().map_err(io::Error::other)?,
+            protocol: Protocol::Connect("origin.test:443".into()),
+            slots: 2,
+        },
+        Route {
+            target: "192.0.2.2:4000".parse().map_err(io::Error::other)?,
+            protocol: Protocol::Udp,
+            slots: 1,
+        },
+        Route {
+            target: "[2001:db8::1]:4000".parse().map_err(io::Error::other)?,
+            protocol: Protocol::Tcp,
+            slots: 1,
+        },
+    ])
+}
+
+#[test]
+fn handoff_preserves_route_order_and_keeps_targets_private() -> io::Result<()> {
+    let routes = mixed_routes()?;
+    for invalid in [
+        &[8, 12, 16][..],
+        &[8, 12, 16, 20, 24],
+        &[8, 12, 16, 4],
+        &[8, 12, 0, 20],
+    ] {
+        assert!(encode(4, &routes, invalid).is_err());
+    }
+    let data = encode(4, &routes, &[8, 12, 16, 20])?;
+    assert_eq!(data, b"Honeycomb/1\n4\n4 connect 8 12\n4 udp 16\n6 tcp 20");
+    let (control, listeners) = read(data.as_slice())?;
+    assert_eq!(control, 4);
+    assert_eq!(
+        listeners,
+        [
+            Listener::Tcp {
+                ip: Ipv4Addr::LOCALHOST.into(),
+                proxy: true,
+                pipes: vec![8, 12]
+            },
+            Listener::Udp {
+                ip: Ipv4Addr::LOCALHOST.into(),
+                pipe: 16
+            },
+            Listener::Tcp {
+                ip: Ipv6Addr::LOCALHOST.into(),
+                proxy: false,
+                pipes: vec![20]
+            },
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn handoff_rejects_duplicate_handles_and_invalid_channels() -> io::Result<()> {
+    for spec in [
+        "Honeycomb/0\n1\n4 tcp 2",
+        "Honeycomb/1\n1",
+        "Honeycomb/1\n0\n4 tcp 2",
+        "Honeycomb/1\n1\n4 tcp 1",
+        "Honeycomb/1\n+1\n4 tcp 2",
+        "Honeycomb/1\n1\n4 tcp 02",
+        "Honeycomb/1\n1\n4 tcp 2\n6 udp 2",
+        "Honeycomb/1\n1\n4 udp 2 3",
+        "Honeycomb/1\n1\n4 connect",
+        "Honeycomb/1\n1\n5 tcp 2",
+        "Honeycomb/1\n1\n4 other 2",
+    ] {
+        assert!(
+            matches!(read(spec.as_bytes()), Err(e) if e.kind() == io::ErrorKind::InvalidData),
+            "{spec}"
+        );
+    }
+    let pipes: Vec<_> = (1..=MAX_SLOTS).collect();
+    let routes = [Route {
+        target: "192.0.2.1:443".parse().map_err(io::Error::other)?,
+        protocol: Protocol::Tcp,
+        slots: MAX_SLOTS,
+    }];
+    let mut data = encode(usize::MAX - 1, &routes, &pipes)?;
+    read(data.as_slice())?;
+    data.extend_from_slice(b" 100");
+    assert!(read(data.as_slice()).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn reply_binds_ports_to_the_expected_family_and_protocol() -> io::Result<()> {
+    let mut routes = mixed_routes()?;
+    let bytes = encode_ports(&[0x1234; 3])?;
+    assert_eq!(bytes, b"Honeycomb/1\x12\x34\x12\x34\x12\x34");
+    let endpoints = read_endpoints(&mut bytes.as_slice(), &routes).await?;
+    let v4 = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0x1234);
+    let v6 = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 0x1234);
+    assert_eq!(endpoints, [v4, v4, v6]);
+
+    routes[1].protocol = Protocol::Tcp;
+    let conflict = read_endpoints(&mut bytes.as_slice(), &routes).await;
+    assert!(matches!(conflict, Err(e) if e.kind() == io::ErrorKind::InvalidData));
+    for mut bad in [
+        &b"Honeycomb/0\x12\x34"[..],
+        &b"Honeycomb/1\x12"[..],
+        &b"Honeycomb/1\x00\x00"[..],
+    ] {
+        assert!(read_endpoints(&mut bad, &routes[..1]).await.is_err());
+    }
+    Ok(())
+}

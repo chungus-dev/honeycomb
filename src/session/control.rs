@@ -1,0 +1,112 @@
+use std::io;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::process::ExitStatus;
+use std::sync::{Arc, OnceLock};
+use tokio::sync::watch;
+use windows_sys::Win32::System::Threading::TerminateProcess;
+
+use crate::{check, desktop::Presentation, process};
+
+/// Forwarding status, independent of the remote server's availability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkState {
+    Offline,
+    Online,
+    Paused,
+    Stopped,
+}
+
+/// The first termination decision, or the native exit status for an independent exit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ExitReason {
+    Exited(ExitStatus),
+    Stopped,
+    DiskLimit,
+    NetworkLimit,
+    TransportLost,
+    PolicyDenied,
+    Infrastructure,
+}
+
+#[derive(Default)]
+pub(super) struct Signals {
+    pub(super) reason: Arc<OnceLock<ExitReason>>,
+    pub(super) online: OnceLock<watch::Receiver<bool>>,
+    pub(super) presentation: Presentation,
+}
+
+impl Signals {
+    pub(super) fn network(&self, process: &OwnedHandle) -> io::Result<NetworkState> {
+        if process::exited(process, 0)? {
+            return Ok(NetworkState::Stopped);
+        }
+        let Some(online) = self.online.get() else {
+            return Ok(NetworkState::Offline);
+        };
+        Ok(if online.has_changed().is_err() {
+            NetworkState::Stopped
+        } else if *online.borrow() {
+            NetworkState::Online
+        } else {
+            NetworkState::Paused
+        })
+    }
+
+    pub(super) fn wait(
+        &self,
+        process: &OwnedHandle,
+        timeout_ms: u32,
+    ) -> io::Result<Option<ExitReason>> {
+        Ok(process::wait_status(process, timeout_ms)?
+            .map(|status| *self.reason.get_or_init(|| ExitReason::Exited(status))))
+    }
+}
+
+/// A control handle never owns the job or the workspace.
+#[derive(Clone)]
+pub struct SessionControl {
+    pub(super) process: Arc<OwnedHandle>,
+    pub(super) signals: Arc<Signals>,
+}
+
+impl SessionControl {
+    /// # Errors
+    /// Fails if the process cannot be queried.
+    pub fn network_state(&self) -> io::Result<NetworkState> {
+        self.signals.network(&self.process)
+    }
+
+    /// Returns None while the process is running. Cleanup belongs to the session.
+    ///
+    /// # Errors
+    /// Fails if the exit status cannot be queried.
+    pub fn exit_reason(&self) -> io::Result<Option<ExitReason>> {
+        self.signals.wait(&self.process, 0)
+    }
+
+    /// Cancel only the current presentation. Returns false if none is in progress.
+    ///
+    /// # Errors
+    /// Fails if the return event cannot be signalled.
+    pub fn dismiss(&self) -> io::Result<bool> {
+        self.signals.presentation.dismiss()
+    }
+
+    /// Request termination without waiting. The owner still calls `try_wait` or `stop`.
+    ///
+    /// # Errors
+    /// Fails if Windows cannot query or stop the process.
+    pub fn request_stop(&self) -> io::Result<()> {
+        if process::exited(self.process.as_ref(), 0)? {
+            return Ok(());
+        }
+        self.signals.reason.get_or_init(|| ExitReason::Stopped);
+        // SAFETY: The handle targets only this session's single client.
+        let result = check(unsafe { TerminateProcess(self.process.as_raw_handle(), 1) });
+        if result.is_err() && process::exited(self.process.as_ref(), 0)? {
+            return Ok(());
+        }
+        result
+    }
+}
