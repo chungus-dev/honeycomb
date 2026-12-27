@@ -1,0 +1,26 @@
+---
+title: Resource limits
+icon: Gauge
+---
+
+## CPU and memory
+
+[`with_resource_limits(memory_mib, cpu_percent)`](/api/sandbox/#windowssandboxwith_resource_limits) sets Windows job limits. The default is half of physical RAM in committed memory and 75% CPU. A parent job's CPU cap reduces the available share.
+
+## Disk
+
+[`with_disk_limits(max_bytes, min_free_bytes)`](/api/sandbox/#windowssandboxwith_disk_limits) defaults to 4 GiB of writable files and 256 MiB of free space.
+
+The monitor sums logical file sizes in `data` and the AppContainer profile. Writes can exceed the budget between scans. A scan also stops the client if it exceeds 100,000 entries or 64 directory levels. The free-space reserve applies to staging and cache writes.
+
+## Network
+
+[`with_network_limits`](/api/sandbox/#windowssandboxwith_network_limits) applies one budget across all routes and both directions. Each rate allows one second of burst credit.
+
+| [NetworkLimits](/api/networking/#networklimits) | Default per second | Minimum |
+| ----------------------------------------------- | ------------------ | ------- |
+| `opens_per_second`                              | 32                 | 1       |
+| `frames_per_second`                             | 16,384             | 1       |
+| `bytes_per_second`                              | 64 MiB             | 64 KiB  |
+
+Exceeding a rate stops a restricted client with `ExitReason::NetworkLimit`. The HTTPS download worker waits for credit.

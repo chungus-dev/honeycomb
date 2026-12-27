@@ -10,9 +10,13 @@ use crate::{check, desktop::Presentation, process};
 /// Forwarding status, independent of the remote server's availability.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetworkState {
+    /// The policy has no routes.
     Offline,
+    /// The broker can forward traffic.
     Online,
+    /// Forwarding is suspended until all original routes are available.
     Paused,
+    /// The process exited or the broker stopped.
     Stopped,
 }
 
@@ -20,12 +24,19 @@ pub enum NetworkState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ExitReason {
+    /// The process exited independently. Check the status for success.
     Exited(ExitStatus),
+    /// The host requested termination.
     Stopped,
+    /// The session exceeded a size or scan limit, or free space fell below the reserve.
     DiskLimit,
+    /// The client exceeded a network rate limit.
     NetworkLimit,
+    /// The broker lost its connection to the transport helper.
     TransportLost,
+    /// A runtime policy check failed.
     PolicyDenied,
+    /// The broker or disk monitor could no longer enforce the policy.
     Infrastructure,
 }
 
@@ -71,6 +82,8 @@ pub struct SessionControl {
 }
 
 impl SessionControl {
+    /// Read the same forwarding state as the owning session.
+    ///
     /// # Errors
     /// Fails if the process cannot be queried.
     pub fn network_state(&self) -> io::Result<NetworkState> {

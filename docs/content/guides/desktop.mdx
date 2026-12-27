@@ -1,0 +1,23 @@
+---
+title: Desktop
+icon: Monitor
+---
+
+| [DesktopMode](/api/desktop/#desktopmode) | Window access                                                       |
+| ---------------------------------------- | ------------------------------------------------------------------- |
+| `Headless`                               | Win32k calls are blocked. GUI dependencies may fail during startup. |
+| `Hidden`                                 | A private desktop that stays off screen.                            |
+| `Guarded`                                | A private desktop the host can show temporarily.                    |
+| `Shared`                                 | The host desktop, including visible screen contents.                |
+
+## Guarded sessions
+
+`DesktopMode::Guarded` takes the path to [`honeycomb-desktop.exe`](/installation/#optional-helpers). Call [`present`](/api/session/#windowssessionpresent) from the active interactive desktop. While the client is visible, it receives keyboard and mouse input.
+
+The call returns `true` if the client exits and `false` if the time expires or the host dismisses the desktop. The client keeps running after dismissal.
+
+## Dismissing a presentation
+
+Use [`SessionControl::dismiss`](/api/session/#sessioncontroldismiss) to close whichever presentation is active. It has no effect between presentations.
+
+To target one specific presentation, give [`present_until`](/api/session/#windowssessionpresent_until) a fresh `CancelPresentation`. A delayed `cancel()` on that handle cannot dismiss the next presentation.
