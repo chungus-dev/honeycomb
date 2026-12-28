@@ -1,7 +1,16 @@
 use std::net::SocketAddr;
 
-/// Relative to the build directory. One UTF-8 loopback address per route, in order.
+/// Relative to the build directory. One UTF-8 loopback address per route or host channel, in policy order.
 pub const ENDPOINTS_FILE: &str = ".honeycomb/endpoints";
+
+/// A session-local listener with no remote network destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostChannel {
+    /// One TCP connection for the lifetime of this listener.
+    Stream,
+    /// One UDP sender, selected by its first datagram.
+    Datagram,
+}
 
 /// How the local listener forwards traffic to its destination.
 #[derive(Clone, Debug, PartialEq, Eq)]

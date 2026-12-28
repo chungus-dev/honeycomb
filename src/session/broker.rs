@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use honeycomb_core::{ENDPOINTS_FILE, SandboxSession};
-use honeycomb_transport::{Policy, bootstrap};
+use honeycomb_transport::{HostEndpoint, Policy, bootstrap};
 use tokio::io::AsyncReadExt;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
@@ -26,6 +26,11 @@ use crate::{network, process, profile::ProfileSid};
 
 const STARTUP: Duration = Duration::from_secs(8);
 type Channels = JoinSet<io::Result<()>>;
+
+struct Connected {
+    addresses: Vec<SocketAddr>,
+    host: Vec<Option<HostEndpoint>>,
+}
 
 pub(super) struct Prepared {
     helper: Helper,
@@ -106,11 +111,13 @@ impl Prepared {
                 return Err(crate::cleanup::report(error, join(worker)));
             }
         };
-        session
-            .signals
-            .online
-            .set(online)
-            .map_err(|_| io::ErrorKind::AlreadyExists)?;
+        if let Some(online) = online {
+            session
+                .signals
+                .online
+                .set(online)
+                .map_err(|_| io::ErrorKind::AlreadyExists)?;
+        }
         session.broker = Some(Broker {
             stop,
             worker,
@@ -125,7 +132,7 @@ impl Prepared {
         &self,
         sid: &ProfileSid,
         client: &OwnedHandle,
-        ready: SyncSender<Vec<SocketAddr>>,
+        ready: SyncSender<Connected>,
         mut cancelled: oneshot::Receiver<()>,
         guard: &Watchdog,
     ) -> io::Result<()> {
@@ -172,8 +179,8 @@ impl Prepared {
         }
     }
 
-    async fn connect(&self) -> io::Result<(Channels, Vec<SocketAddr>)> {
-        let slots = self.policy.channels().await?;
+    async fn connect(&self) -> io::Result<(Channels, Connected)> {
+        let (slots, host) = self.policy.channels().await?;
         let (mut control, remote) = ipc::pair(&self.helper.process).await?;
         let mut handles = Vec::new();
         let mut pipes = Vec::new();
@@ -182,14 +189,14 @@ impl Prepared {
             handles.push(value);
             pipes.push((slot, pipe));
         }
-        let spec = bootstrap::encode(remote, self.policy.routes(), &handles)?;
+        let spec = bootstrap::encode(remote, self.policy.layout(), &handles)?;
         let bootstrap = self
             .build
             .join(helper::DIRECTORY)
             .join(bootstrap::FILE_NAME);
         File::create_new(&bootstrap)?.write_all(&spec)?;
         process::resume(&self.helper.thread)?;
-        let endpoints = bootstrap::read_endpoints(&mut control, self.policy.routes()).await?;
+        let endpoints = bootstrap::read_endpoints(&mut control, self.policy.layout()).await?;
         fs::remove_file(bootstrap)?;
         let mut file = File::create_new(self.build.join(ENDPOINTS_FILE))?;
         for addr in &endpoints {
@@ -203,21 +210,34 @@ impl Prepared {
         for (slot, pipe) in pipes {
             channels.spawn(slot.serve(pipe));
         }
-        Ok((channels, endpoints))
+        Ok((
+            channels,
+            Connected {
+                addresses: endpoints,
+                host: host.into_iter().map(Some).collect(),
+            },
+        ))
     }
 }
 
 pub(super) struct Broker {
     stop: oneshot::Sender<()>,
     worker: thread::JoinHandle<io::Result<()>>,
-    endpoints: Vec<SocketAddr>,
+    endpoints: Connected,
     #[cfg(test)]
     pub(super) peer: OwnedHandle,
 }
 
 impl Broker {
     pub(super) fn endpoints(&self) -> &[SocketAddr] {
-        &self.endpoints
+        &self.endpoints.addresses
+    }
+
+    pub(super) fn host(&mut self, index: usize) -> io::Result<&mut Option<HostEndpoint>> {
+        self.endpoints
+            .host
+            .get_mut(index)
+            .ok_or(io::ErrorKind::InvalidInput.into())
     }
 
     pub(super) fn stop(self) -> io::Result<()> {

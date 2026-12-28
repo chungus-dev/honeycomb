@@ -77,6 +77,18 @@ pub(super) async fn tunnel(
     network: Option<&Network>,
     connected_reply: bool,
 ) -> io::Result<()> {
+    if pump(pipe, &mut socket, network, connected_reply).await? {
+        socket.get_ref().set_zero_linger()?;
+    }
+    Ok(())
+}
+
+pub(super) async fn pump(
+    pipe: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    socket: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    network: Option<&Network>,
+    connected_reply: bool,
+) -> io::Result<bool> {
     use std::sync::atomic::{AtomicBool, Ordering};
     const CHUNK: usize = 16 * 1024;
     let (mut input, mut output) = tokio::io::split(pipe);
@@ -100,7 +112,7 @@ pub(super) async fn tunnel(
     {
         abort();
     }
-    let (mut rx, mut tx) = tokio::io::split(&mut socket);
+    let (mut rx, mut tx) = tokio::io::split(socket);
     let outbound = async {
         let mut buf = vec![0; CHUNK];
         loop {
@@ -165,10 +177,7 @@ pub(super) async fn tunnel(
             break;
         }
     }
-    if reset.load(Ordering::SeqCst) {
-        socket.get_ref().set_zero_linger()?;
-    }
-    Ok(())
+    Ok(reset.load(Ordering::SeqCst))
 }
 
 #[cfg(test)]

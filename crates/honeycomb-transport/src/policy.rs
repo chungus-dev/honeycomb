@@ -1,7 +1,7 @@
 use std::io;
 use std::net::SocketAddr;
 
-use honeycomb_core::{Protocol, Route};
+use honeycomb_core::{HostChannel, Protocol, Route};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::UdpSocket;
 use tokio::net::windows::named_pipe::NamedPipeServer;
@@ -9,30 +9,34 @@ use tokio::time::timeout;
 
 use super::{
     NetworkLimits,
+    bootstrap::Layout,
     budget::Budget,
     connect, datagram,
     egress::Egress,
+    host::{self, Bridge, HostEndpoint},
     network::Network,
-    rules,
     wire::{self, DENIED, FAILED, HANDSHAKE, OPEN},
 };
 
 pub struct Policy {
-    routes: Vec<Route>,
-    paths: Vec<Egress>,
+    layout: Layout,
+    destinations: Destinations,
     network: Network,
 }
 
+enum Destinations {
+    Remote(Vec<(Route, Egress)>),
+    Host(Vec<HostChannel>),
+}
+
 enum Channel {
-    Tcp,
-    Connect(String),
-    Udp(UdpSocket),
+    Stream(SocketAddr, Egress, Option<String>),
+    Udp(SocketAddr, UdpSocket),
+    Host(Bridge),
 }
 
 pub struct Slot {
-    target: SocketAddr,
     channel: Channel,
-    path: Egress,
     network: Network,
 }
 
@@ -42,18 +46,13 @@ impl Slot {
     /// # Errors
     /// Fails on protocol, quota, timeout, network or pipe errors.
     pub async fn serve(self, mut pipe: NamedPipeServer) -> io::Result<()> {
-        let Slot {
-            target,
-            channel,
-            network,
-            path,
-        } = self;
-        let authority = match channel {
-            Channel::Udp(socket) => {
+        let Slot { channel, network } = self;
+        let (target, path, authority) = match channel {
+            Channel::Udp(target, socket) => {
                 return datagram::relay(pipe, socket, Some((target, &network))).await;
             }
-            Channel::Tcp => None,
-            Channel::Connect(name) => Some(name),
+            Channel::Host(bridge) => return bridge.serve(pipe, &network).await,
+            Channel::Stream(target, path, authority) => (target, path, authority),
         };
         let mut request = vec![0; connect::MAX];
         loop {
@@ -117,14 +116,26 @@ impl Policy {
 
     fn prepare(routes: &[Route], limits: NetworkLimits, pace: bool) -> io::Result<Self> {
         limits.validate()?;
-        rules::validate(routes)?;
         Ok(Self {
-            routes: routes.to_vec(),
+            layout: Layout::routes(routes)?,
             network: Network::with_budget(Budget::new(limits, pace)),
-            paths: routes
-                .iter()
-                .map(|r| Egress::resolve(r.target.ip()))
-                .collect::<io::Result<_>>()?,
+            destinations: Destinations::Remote(
+                routes
+                    .iter()
+                    .map(|r| Ok((r.clone(), Egress::resolve(r.target.ip())?)))
+                    .collect::<io::Result<_>>()?,
+            ),
+        })
+    }
+
+    /// # Errors
+    /// Rejects invalid limits or channel counts.
+    pub fn host(channels: &[HostChannel], limits: NetworkLimits) -> io::Result<Self> {
+        limits.validate()?;
+        Ok(Self {
+            layout: Layout::host(channels)?,
+            destinations: Destinations::Host(channels.to_vec()),
+            network: Network::with_budget(Budget::new(limits, false)),
         })
     }
 
@@ -143,50 +154,63 @@ impl Policy {
     }
 
     fn route_checks(&self) -> impl Iterator<Item = io::Result<()>> {
-        self.routes
+        let paths: &[_] = match &self.destinations {
+            Destinations::Host(_) => &[],
+            Destinations::Remote(paths) => paths,
+        };
+        paths
             .iter()
-            .zip(&self.paths)
             .map(|(route, path)| path.verify(route.target.ip()))
     }
 
     #[must_use]
-    pub fn routes(&self) -> &[Route] {
-        &self.routes
+    pub fn layout(&self) -> &Layout {
+        &self.layout
     }
 
     /// True while the broker permits forwarding. This is not a reachability probe.
     #[must_use]
-    pub fn connectivity(&self) -> tokio::sync::watch::Receiver<bool> {
-        self.network.subscribe()
+    pub fn connectivity(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        matches!(self.destinations, Destinations::Remote(_)).then(|| self.network.subscribe())
     }
 
     /// Prepare all UDP sockets before allowing the client to run.
     ///
     /// # Errors
     /// Fails on routing, bind or connect errors.
-    pub async fn channels(&self) -> io::Result<Vec<Slot>> {
+    pub async fn channels(&self) -> io::Result<(Vec<Slot>, Vec<HostEndpoint>)> {
         self.check_routes()?;
-
-        let mut channels = Vec::new();
-        for (route, &path) in self.routes.iter().zip(&self.paths) {
-            let target = route.target;
-            for _ in 0..route.slots {
-                let channel = match &route.protocol {
-                    Protocol::Tcp => Channel::Tcp,
-                    Protocol::Connect(name) => Channel::Connect(name.clone()),
-                    Protocol::Udp => {
-                        let socket = path.udp(target).await?;
-                        Channel::Udp(socket)
+        let mut slots = Vec::new();
+        let mut endpoints = Vec::new();
+        let mut push = |channel| {
+            slots.push(Slot {
+                channel,
+                network: self.network.clone(),
+            });
+        };
+        match &self.destinations {
+            Destinations::Host(hosts) => {
+                for &kind in hosts {
+                    let (endpoint, bridge) = host::pair(kind);
+                    endpoints.push(endpoint);
+                    push(Channel::Host(bridge));
+                }
+            }
+            Destinations::Remote(paths) => {
+                for (route, path) in paths {
+                    let target = route.target;
+                    for _ in 0..route.slots {
+                        push(match &route.protocol {
+                            Protocol::Tcp => Channel::Stream(target, *path, None),
+                            Protocol::Connect(name) => {
+                                Channel::Stream(target, *path, Some(name.clone()))
+                            }
+                            Protocol::Udp => Channel::Udp(target, path.udp(target).await?),
+                        });
                     }
-                };
-                channels.push(Slot {
-                    path,
-                    target,
-                    channel,
-                    network: self.network.clone(),
-                });
+                }
             }
         }
-        Ok(channels)
+        Ok((slots, endpoints))
     }
 }

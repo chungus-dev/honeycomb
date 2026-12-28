@@ -16,6 +16,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use honeycomb_core::{SandboxSession, SessionPaths};
+use honeycomb_transport::{HostDatagram, HostEndpoint};
+use tokio::io::DuplexStream;
 
 use crate::{disk, files::Files, process};
 
@@ -175,7 +177,7 @@ impl WindowsSession {
         })
     }
 
-    /// Local listeners in policy order. Empty for offline and stopped sessions.
+    /// Local listeners in policy order. Empty without a broker or after exit.
     ///
     /// # Errors
     /// Fails if the client process cannot be queried.
@@ -183,10 +185,49 @@ impl WindowsSession {
         let Some(broker) = &self.broker else {
             return Ok(&[]);
         };
-        match self.network_state()? {
-            NetworkState::Online | NetworkState::Paused => Ok(broker.endpoints()),
-            NetworkState::Offline | NetworkState::Stopped => Ok(&[]),
+        if self.network_state()? == NetworkState::Stopped {
+            return Ok(&[]);
         }
+        Ok(broker.endpoints())
+    }
+
+    fn host_endpoint(&mut self, index: usize) -> io::Result<&mut Option<HostEndpoint>> {
+        if self.network_state()? == NetworkState::Stopped {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        self.broker
+            .as_mut()
+            .ok_or(io::ErrorKind::NotConnected)?
+            .host(index)
+    }
+
+    /// Take the host end of one TCP channel by its position in the launch policy.
+    /// The returned Tokio stream supports independent reads, writes and half-close.
+    ///
+    /// # Errors
+    /// Fails for a stopped session, invalid index, wrong kind or previously taken channel.
+    pub fn host_stream(&mut self, index: usize) -> io::Result<DuplexStream> {
+        let slot = self.host_endpoint(index)?;
+        let Some(HostEndpoint::Stream(stream)) =
+            slot.take_if(|endpoint| matches!(endpoint, HostEndpoint::Stream(_)))
+        else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        Ok(stream)
+    }
+
+    /// Take the host end of one UDP channel by its position in the launch policy.
+    ///
+    /// # Errors
+    /// Fails for a stopped session, invalid index, wrong kind or previously taken channel.
+    pub fn host_datagram(&mut self, index: usize) -> io::Result<HostDatagram> {
+        let slot = self.host_endpoint(index)?;
+        let Some(HostEndpoint::Datagram(datagram)) =
+            slot.take_if(|endpoint| matches!(endpoint, HostEndpoint::Datagram(_)))
+        else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        Ok(datagram)
     }
 }
 

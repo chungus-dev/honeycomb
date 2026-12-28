@@ -6,13 +6,14 @@ icon: BookOpen
 
 ## Launch policies
 
-| [Policy](/api/sandbox/#sandboxpolicy) | Executable  | Network         |
-| ------------------------------------- | ----------- | --------------- |
-| `Offline`                             | In place    | None            |
-| `OfflineStaged`                       | Staged copy | None            |
-| `Restricted`                          | Staged copy | Explicit routes |
+| [Policy](/api/sandbox/#sandboxpolicy)       | Executable  | Network         |
+| ------------------------------------------- | ----------- | --------------- |
+| `Offline`                                   | In place    | None            |
+| `OfflineStaged`                             | Staged copy | None            |
+| [`Host`](/guides/networking/#host-channels) | Staged copy | Host channels   |
+| `Restricted`                                | Staged copy | Explicit routes |
 
-In `Restricted` mode, the client connects to [local endpoints](/guides/networking/#client). Honeycomb does not redirect existing connections.
+In `Host` and `Restricted` modes, the client connects to [local endpoints](/guides/networking/#client). Honeycomb does not redirect existing connections.
 
 ## Session lifetime
 

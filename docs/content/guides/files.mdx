@@ -19,7 +19,7 @@ Each [`StagedFile`](/api/sandbox/#stagedfile) maps an absolute local source to a
 
 - The executable must match a `Build` destination.
 - Parent directories are created automatically. Duplicate destinations, `..` and absolute destinations are rejected.
-- `max_bytes` covers the complete copy, including the transport helper for `Restricted`. Files staged into `Data` also count toward the [disk budget](/guides/limits/#disk).
+- `max_bytes` covers the complete copy, including the transport helper for `Host` and `Restricted`. Files staged into `Data` also count toward the [disk budget](/guides/limits/#disk).
 
 ## Collecting output
 

@@ -34,7 +34,7 @@ The [slot limit](/api/networking/#max_slots) counts concurrent streams and UDP s
 
 ## Client
 
-[`ENDPOINTS_FILE`](/api/networking/#endpoints_file) points to `.honeycomb/endpoints` in the working directory. It contains one UTF-8 socket address per route. The host sees the same list through `session.endpoints()?`.
+[`ENDPOINTS_FILE`](/api/networking/#endpoints_file) points to `.honeycomb/endpoints` in the working directory. It lists one UTF-8 socket address per route or host channel in policy order. The host sees the same list through `session.endpoints()?`.
 
 For the routes above, the first address accepts TCP and the second accepts UDP. Read the file again after each launch. Listener ports are assigned per session.
 
@@ -64,6 +64,17 @@ pub fn connect(
     Ok((stream, socket))
 }
 ```
+
+## Host channels
+
+Use `SandboxPolicy::Host` when the application should communicate only with its host. The helper binds IPv4 loopback sockets inside the session. The host opens no listening socket and supplies no remote address. `network_state()` reports `Offline` while these channels are active.
+
+Each [`HostChannel`](/api/networking/#hostchannel) uses one [slot](/api/networking/#max_slots) and one entry in the endpoints file. With `channels: &[HostChannel::Stream, HostChannel::Datagram]`, the client connects to entry 0 over TCP and sends UDP packets to entry 1. Take each host handle once, using the same index.
+
+- `session.host_stream(0)?` returns a Tokio `DuplexStream` with 32 KiB of buffering per direction. Use `AsyncReadExt` and `AsyncWriteExt` from Tokio's `io-util` feature. Only the first connection can exchange bytes. An idle connection expires after 60 seconds. Reserve a separate stream for startup data.
+- `session.host_datagram(1)?` returns a [`HostDatagram`](/api/networking/#hostdatagram). The first client packet selects the peer for the session. Each `recv().await` returns one packet, including empty packets. Each `send(bytes).await` queues one reply of up to 65,507 bytes. Both queues hold 16 packets. A full outbound queue makes senders wait. A full inbound queue drops new packets.
+
+The session owns all channels. On shutdown, pending reads finish once buffered data drains. Apply a deadline to application exchanges. All channels share the [session rate limits](/guides/limits/#network). Treat each message as untrusted input. Any code running in the client can use its channels.
 
 ## Route restrictions
 

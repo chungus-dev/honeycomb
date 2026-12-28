@@ -29,9 +29,9 @@ fn handoff_preserves_route_order_and_keeps_targets_private() -> io::Result<()> {
         &[8, 12, 16, 4],
         &[8, 12, 0, 20],
     ] {
-        assert!(encode(4, &routes, invalid).is_err());
+        assert!(encode(4, &Layout::routes(&routes)?, invalid).is_err());
     }
-    let data = encode(4, &routes, &[8, 12, 16, 20])?;
+    let data = encode(4, &Layout::routes(&routes)?, &[8, 12, 16, 20])?;
     assert_eq!(data, b"Honeycomb/1\n4\n4 connect 8 12\n4 udp 16\n6 tcp 20");
     let (control, listeners) = read(data.as_slice())?;
     assert_eq!(control, 4);
@@ -83,7 +83,7 @@ fn handoff_rejects_duplicate_handles_and_invalid_channels() -> io::Result<()> {
         protocol: Protocol::Tcp,
         slots: MAX_SLOTS,
     }];
-    let mut data = encode(usize::MAX - 1, &routes, &pipes)?;
+    let mut data = encode(usize::MAX - 1, &Layout::routes(&routes)?, &pipes)?;
     read(data.as_slice())?;
     data.extend_from_slice(b" 100");
     assert!(read(data.as_slice()).is_err());
@@ -95,20 +95,24 @@ async fn reply_binds_ports_to_the_expected_family_and_protocol() -> io::Result<(
     let mut routes = mixed_routes()?;
     let bytes = encode_ports(&[0x1234; 3])?;
     assert_eq!(bytes, b"Honeycomb/1\x12\x34\x12\x34\x12\x34");
-    let endpoints = read_endpoints(&mut bytes.as_slice(), &routes).await?;
+    let endpoints = read_endpoints(&mut bytes.as_slice(), &Layout::routes(&routes)?).await?;
     let v4 = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0x1234);
     let v6 = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 0x1234);
     assert_eq!(endpoints, [v4, v4, v6]);
 
     routes[1].protocol = Protocol::Tcp;
-    let conflict = read_endpoints(&mut bytes.as_slice(), &routes).await;
+    let conflict = read_endpoints(&mut bytes.as_slice(), &Layout::routes(&routes)?).await;
     assert!(matches!(conflict, Err(e) if e.kind() == io::ErrorKind::InvalidData));
     for mut bad in [
         &b"Honeycomb/0\x12\x34"[..],
         &b"Honeycomb/1\x12"[..],
         &b"Honeycomb/1\x00\x00"[..],
     ] {
-        assert!(read_endpoints(&mut bad, &routes[..1]).await.is_err());
+        assert!(
+            read_endpoints(&mut bad, &Layout::routes(&routes[..1])?)
+                .await
+                .is_err()
+        );
     }
     Ok(())
 }

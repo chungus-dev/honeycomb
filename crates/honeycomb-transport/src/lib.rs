@@ -5,6 +5,7 @@ pub mod bootstrap;
 mod budget;
 mod connect;
 mod datagram;
+mod host;
 mod listener;
 mod network;
 mod rules;
@@ -18,6 +19,7 @@ mod policy;
 pub use budget::{NetworkLimits, RateLimitExceeded};
 #[cfg(windows)]
 pub use datagram::udp;
+pub use host::{HostDatagram, HostEndpoint};
 #[cfg(windows)]
 pub use listener::tcp;
 #[cfg(windows)]

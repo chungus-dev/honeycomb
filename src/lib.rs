@@ -43,11 +43,11 @@ pub use self::{
 pub use cache_index::CacheUsage;
 #[cfg(windows)]
 pub use honeycomb_core::{
-    CancelLaunch, ENDPOINTS_FILE, FileArea, Launch, Protocol, Route, Sandbox, SandboxError,
-    SandboxPolicy, SandboxSession, SessionPaths, StagedFile,
+    CancelLaunch, ENDPOINTS_FILE, FileArea, HostChannel, Launch, Protocol, Route, Sandbox,
+    SandboxError, SandboxPolicy, SandboxSession, SessionPaths, StagedFile,
 };
 #[cfg(windows)]
-pub use honeycomb_transport::{MAX_SLOTS, NetworkLimits};
+pub use honeycomb_transport::{HostDatagram, MAX_SLOTS, NetworkLimits};
 pub use manifest::Blob;
 
 #[cfg(windows)]

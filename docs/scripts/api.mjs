@@ -23,7 +23,7 @@ const pages = [
   [
     "Networking",
     "Network",
-    "Route Protocol NetworkState NetworkLimits MAX_SLOTS ENDPOINTS_FILE",
+    "Route Protocol HostChannel HostDatagram NetworkState NetworkLimits MAX_SLOTS ENDPOINTS_FILE",
   ],
   ["Desktop", "Monitor", "DesktopMode CancelPresentation"],
   [
