@@ -19,7 +19,7 @@ use honeycomb_core::{SandboxSession, SessionPaths};
 use honeycomb_transport::{HostDatagram, HostEndpoint};
 use tokio::io::DuplexStream;
 
-use crate::{disk, files::Files, process};
+use crate::{PresentationOptions, PresentationResult, disk, files::Files, process};
 
 #[cfg(test)]
 #[path = "../tests/unit/session/mod.rs"]
@@ -60,6 +60,32 @@ impl WindowsSession {
         self.show(timeout, Some(cancel))
     }
 
+    /// Show a private desktop with an independent emergency shortcut. A missing
+    /// timeout permits continuous use on the local console.
+    ///
+    /// # Errors
+    /// Fails before switching if the guard cannot reserve the shortcut or run
+    /// independently. Also fails on invalid options, switch or guard errors.
+    pub fn present_guarded(
+        &mut self,
+        options: &PresentationOptions,
+        cancel: &crate::CancelPresentation,
+    ) -> io::Result<PresentationResult> {
+        let timeout = options
+            .timeout
+            .map(process::finite_timeout)
+            .transpose()?
+            .unwrap_or(u32::MAX);
+        let desktop = self.desktop.as_ref().ok_or(io::ErrorKind::Unsupported)?;
+        desktop.present(
+            &self.process,
+            timeout,
+            Some(options.shortcut),
+            &self.signals.presentation,
+            Some(cancel),
+        )
+    }
+
     fn show(
         &self,
         timeout: Duration,
@@ -67,7 +93,10 @@ impl WindowsSession {
     ) -> io::Result<bool> {
         let ms = process::finite_timeout(timeout)?;
         let desktop = self.desktop.as_ref().ok_or(io::ErrorKind::Unsupported)?;
-        desktop.present(&self.process, ms, &self.signals.presentation, cancel)
+        Ok(
+            desktop.present(&self.process, ms, None, &self.signals.presentation, cancel)?
+                == PresentationResult::Exited,
+        )
     }
 
     fn release_jobs(&mut self) -> io::Result<()> {

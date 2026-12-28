@@ -11,7 +11,7 @@ default-members = [".", "crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 license = "0BSD"
 publish = false
@@ -75,6 +75,7 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Ole",
     "Win32_System_Registry",
     "Win32_UI_Shell",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
 zip.workspace = true

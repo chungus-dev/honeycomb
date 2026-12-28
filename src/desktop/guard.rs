@@ -1,32 +1,29 @@
 use crate::process::{self, Command};
+use honeycomb_core::{PresentationResult, guard as protocol};
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::null;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
-};
+use windows_sys::Win32::Foundation::{HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, SetEvent, TerminateProcess, WaitForMultipleObjects,
+    CreateEventW, INFINITE, SetEvent, TerminateProcess, WaitForMultipleObjects,
 };
 
-fn event(name: Option<&str>) -> io::Result<OwnedHandle> {
-    let wide = name.map(|n| n.encode_utf16().chain([0]).collect::<Vec<_>>());
-    let name = wide.as_ref().map_or(null(), Vec::as_ptr);
-    // SAFETY: The optional name is terminated. No handle is inherited.
+fn event() -> io::Result<OwnedHandle> {
+    // SAFETY: An unnamed, non-inheritable manual-reset event. Only success transfers ownership.
     unsafe {
-        let handle = CreateEventW(null(), 1, 0, name);
-        if handle.is_null() {
+        let raw = CreateEventW(null(), 1, 0, null());
+        if raw.is_null() {
             return Err(io::Error::last_os_error());
         }
-        let exists = !name.is_null() && GetLastError() == ERROR_ALREADY_EXISTS;
-        let handle = OwnedHandle::from_raw_handle(handle);
-        if exists {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        Ok(handle)
+        Ok(OwnedHandle::from_raw_handle(raw))
     }
+}
+
+fn signal(event: &OwnedHandle) -> io::Result<()> {
+    // SAFETY: The event is live and was created with EVENT_MODIFY_STATE.
+    crate::check(unsafe { SetEvent(event.as_raw_handle()) })
 }
 
 /// One-shot cancellation shared with the host's UI or safety thread.
@@ -39,7 +36,7 @@ impl CancelPresentation {
     /// # Errors
     /// Fails if Windows cannot allocate an event.
     pub fn new() -> io::Result<Self> {
-        Ok(Self(Arc::new(event(None)?)))
+        Ok(Self(Arc::new(event()?)))
     }
 
     /// End the presentation without stopping the client.
@@ -47,8 +44,7 @@ impl CancelPresentation {
     /// # Errors
     /// Fails if Windows cannot signal the event.
     pub fn cancel(&self) -> io::Result<()> {
-        // SAFETY: The event is owned by this cancellation handle.
-        crate::check(unsafe { SetEvent(self.0.as_raw_handle()) })
+        signal(&self.0)
     }
 }
 
@@ -97,67 +93,110 @@ fn wait(handles: &[HANDLE], timeout: u32) -> io::Result<Option<HANDLE>> {
     }
 }
 
+fn handle(handle: &OwnedHandle) -> String {
+    (handle.as_raw_handle() as usize).to_string()
+}
+
+pub(super) fn pending(
+    client: &OwnedHandle,
+    dismiss: &CancelPresentation,
+    cancel: &CancelPresentation,
+) -> io::Result<Option<PresentationResult>> {
+    let handles = [
+        client.as_raw_handle(),
+        dismiss.0.as_raw_handle(),
+        cancel.0.as_raw_handle(),
+    ];
+    let handles = if handles[1] == handles[2] {
+        &handles[..2]
+    } else {
+        &handles[..]
+    };
+    Ok(wait(handles, 0)?.map(|h| {
+        if h == handles[0] {
+            PresentationResult::Exited
+        } else {
+            PresentationResult::Dismissed
+        }
+    }))
+}
+
 pub(super) struct Guard {
     child: OwnedHandle,
-    pub(super) armed: bool,
+    commit: OwnedHandle,
+    committed: bool,
 }
 
 impl Guard {
-    pub(super) fn start(image: &Path, name: &[u16], timeout: u32) -> io::Result<Self> {
+    pub(super) fn start(
+        image: &Path,
+        name: &[u16],
+        client: &OwnedHandle,
+        dismiss: &CancelPresentation,
+        cancel: &CancelPresentation,
+        timeout: u32,
+        shortcut: u8,
+    ) -> io::Result<Self> {
         let name = String::from_utf16(&name[..name.len() - 1]).map_err(io::Error::other)?;
-        let signal = event(Some(&format!(r"Local\{name}")))?;
-        let deadline = timeout.saturating_add(1000).min(u32::MAX - 1);
+        let ready = event()?;
+        let commit = event()?;
+        let child = Command::new(image)?
+            .arguments(&[
+                protocol::VERSION,
+                &name,
+                &std::process::id().to_string(),
+                &handle(client),
+                &handle(&dismiss.0),
+                &handle(&cancel.0),
+                &handle(&ready),
+                &handle(&commit),
+                &timeout.to_string(),
+                &shortcut.to_string(),
+            ])?
+            .spawn_guard(image.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
         let guard = Self {
-            armed: false,
-            child: Command::new(image)?
-                .arguments(&[
-                    &name,
-                    &std::process::id().to_string(),
-                    &deadline.to_string(),
-                ])?
-                .spawn_guard(image.parent().ok_or(io::ErrorKind::InvalidInput)?)?,
+            child,
+            commit,
+            committed: false,
         };
         match wait(
-            &[guard.child.as_raw_handle(), signal.as_raw_handle()],
-            process::STOP_TIMEOUT_MS,
+            &[ready.as_raw_handle(), guard.child.as_raw_handle()],
+            protocol::STARTUP_MS,
         )? {
-            Some(handle) if handle == signal.as_raw_handle() => Ok(guard),
+            Some(h) if h == ready.as_raw_handle() => Ok(guard),
             None => Err(io::ErrorKind::TimedOut.into()),
-            _ => Err(io::Error::other("Desktop guard failed to start")),
+            _ => match process::wait_status(&guard.child, 0)?.and_then(|status| status.code()) {
+                Some(code) if code == i32::from(protocol::SHORTCUT_BUSY) => Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "Emergency shortcut in use",
+                )),
+                Some(code) if code == i32::from(protocol::UNSUPPORTED) => {
+                    Err(io::ErrorKind::Unsupported.into())
+                }
+                _ => Err(io::Error::other("Desktop guard failed to start")),
+            },
         }
+    }
+
+    pub(super) fn show(mut self) -> io::Result<PresentationResult> {
+        signal(&self.commit)?;
+        self.committed = true;
+        let status = process::wait_status(&self.child, INFINITE)?.ok_or(io::ErrorKind::TimedOut)?;
+        protocol::outcome(
+            status
+                .code()
+                .ok_or(io::ErrorKind::InvalidData)?
+                .cast_unsigned(),
+        )
     }
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        // Leave the fallback running if restoring the original desktop failed.
-        // SAFETY: Only our own guard is terminated and the handle remains live.
-        if !self.armed && unsafe { TerminateProcess(self.child.as_raw_handle(), 0) } != 0 {
+        // Only an uncommitted guard can still be importing our handle values.
+        // SAFETY: The child has no permission to switch before the commit signal.
+        if !self.committed && unsafe { TerminateProcess(self.child.as_raw_handle(), 1) } != 0 {
             let _ = process::exited(&self.child, process::STOP_TIMEOUT_MS);
         }
-    }
-}
-
-pub(super) fn wait_for(
-    client: &OwnedHandle,
-    event: &CancelPresentation,
-    cancel: Option<&CancelPresentation>,
-    guard: Option<&Guard>,
-    timeout: u32,
-) -> io::Result<Option<bool>> {
-    let client = client.as_raw_handle();
-    let event = event.0.as_raw_handle();
-    let cancel = cancel.map(|c| c.0.as_raw_handle());
-    let guard = guard.map(|g| g.child.as_raw_handle());
-    let handles: &[HANDLE] = match (cancel, guard) {
-        (None, None) => &[client, event],
-        (Some(c), None) => &[client, event, c],
-        (None, Some(g)) => &[client, event, g],
-        (Some(c), Some(g)) => &[client, event, c, g],
-    };
-    match wait(handles, timeout)? {
-        None => Ok(None),
-        Some(handle) if Some(handle) == guard => Err(io::Error::other("Desktop guard exited")),
-        Some(handle) => Ok(Some(handle == client)),
     }
 }

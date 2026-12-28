@@ -1,3 +1,5 @@
+mod interactive;
+
 use std::fs;
 use std::io;
 use std::ptr::{null, null_mut};
@@ -203,7 +205,8 @@ fn presentation_requires_a_guard() -> io::Result<()> {
 #[test]
 fn private_desktop_is_assigned_before_window_creation() -> io::Result<()> {
     use windows_sys::Win32::System::StationsAndDesktops::{
-        GetThreadDesktop, GetUserObjectInformationW, UOI_NAME,
+        DESKTOP_HOOKCONTROL, DESKTOP_SWITCHDESKTOP, GetThreadDesktop, GetUserObjectInformationW,
+        OpenDesktopW, UOI_NAME,
     };
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     if process::probe::is_child() {
@@ -230,6 +233,15 @@ fn private_desktop_is_assigned_before_window_creation() -> io::Result<()> {
                 .collect::<Vec<_>>(),
             expected
         );
+        for access in [DESKTOP_HOOKCONTROL, DESKTOP_SWITCHDESKTOP] {
+            // SAFETY: UOI_NAME returned the terminated name of this desktop.
+            let handle = unsafe { OpenDesktopW(name.as_ptr(), 0, 0, access) };
+            assert!(handle.is_null());
+            assert_eq!(
+                io::Error::last_os_error().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
         return fs::write("../data/checked", []);
     }
     let client = WindowsSandbox::new("tests", DesktopMode::Hidden)?
@@ -249,4 +261,36 @@ fn private_desktop_is_assigned_before_window_creation() -> io::Result<()> {
             .collect::<Vec<_>>(),
     )?;
     super::run_probe(client)
+}
+
+#[test]
+fn guarded_presentation_validates_options_before_switching() -> io::Result<()> {
+    use crate::{CancelPresentation, EmergencyShortcut, PresentationOptions, PresentationResult};
+    use std::time::Duration;
+
+    let missing = std::env::current_exe()?.with_extension("missing");
+    let sandbox = WindowsSandbox::new("tests", DesktopMode::Guarded(missing))?;
+    let mut client = super::probe_in(&sandbox)?;
+    let cancel = CancelPresentation::new()?;
+    let mut options = PresentationOptions {
+        shortcut: EmergencyShortcut::CtrlShift(12),
+        timeout: None,
+    };
+    let session = &mut client.session;
+    assert!(
+        matches!(session.present_guarded(&options, &cancel), Err(e) if e.kind() == io::ErrorKind::InvalidInput)
+    );
+    options.shortcut = EmergencyShortcut::CtrlShift(9);
+    options.timeout = Some(Duration::ZERO);
+    assert!(
+        matches!(session.present_guarded(&options, &cancel), Err(e) if e.kind() == io::ErrorKind::InvalidInput)
+    );
+    options.timeout = None;
+    assert!(session.present_guarded(&options, &cancel).is_err());
+    cancel.cancel()?;
+    assert_eq!(
+        session.present_guarded(&options, &cancel)?,
+        PresentationResult::Dismissed
+    );
+    session.stop()
 }

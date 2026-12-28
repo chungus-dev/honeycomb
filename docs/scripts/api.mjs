@@ -25,7 +25,11 @@ const pages = [
     "Network",
     "Route Protocol HostChannel HostDatagram NetworkState NetworkLimits MAX_SLOTS ENDPOINTS_FILE",
   ],
-  ["Desktop", "Monitor", "DesktopMode CancelPresentation"],
+  [
+    "Desktop",
+    "Monitor",
+    "DesktopMode CancelPresentation EmergencyShortcut PresentationOptions PresentationResult",
+  ],
   [
     "Content",
     "Package",
