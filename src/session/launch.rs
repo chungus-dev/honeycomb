@@ -67,6 +67,24 @@ impl Sandbox for WindowsSandbox {
                 files,
                 max_bytes,
             } => self.stage(executable, files, *max_bytes, arguments, None)?,
+            SandboxPolicy::Host {
+                executable,
+                arguments,
+                files,
+                max_bytes,
+                channels,
+                helper,
+            } => self.stage(
+                executable,
+                files,
+                *max_bytes,
+                arguments,
+                Some((
+                    helper,
+                    honeycomb_transport::Policy::host(channels, self.rates)
+                        .map_err(SandboxError::PolicyDenied)?,
+                )),
+            )?,
             SandboxPolicy::Restricted {
                 executable,
                 arguments,

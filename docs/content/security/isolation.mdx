@@ -15,4 +15,7 @@ Staging grants access to copies. The original files keep their permissions. Wind
 
 ## Network
 
-Honeycomb checks the filtering services and rejects a client profile with a loopback exemption. In [`Restricted`](/guides/networking/) sessions, the client and transport helper share a container. The host broker owns the remote sockets and fixes their destinations before the client starts.
+Honeycomb checks the filtering services and rejects a client profile with a loopback exemption. The client and transport helper share a container in both network policies.
+
+- [`Host`](/guides/networking/#host-channels) connects local listeners to the host through private pipes. Only the helper listens on loopback.
+- [`Restricted`](/guides/networking/) uses a host broker that owns the remote sockets and fixes their destinations before the client starts.

@@ -1,6 +1,7 @@
 mod clipboard;
 mod desktop;
 mod files;
+mod host;
 mod isolation;
 mod job;
 mod lifecycle;

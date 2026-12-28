@@ -42,6 +42,19 @@ pub enum SandboxPolicy<'a> {
         /// Total logical bytes copied during preparation. Runtime writes are separate.
         max_bytes: u64,
     },
+    /// Expose only session-bound channels to the host. No remote routes.
+    Host {
+        /// Relative path of the executable in the build area.
+        executable: &'a Path,
+        arguments: &'a [&'a str],
+        files: &'a [StagedFile<'a>],
+        /// Includes the transport image.
+        max_bytes: u64,
+        /// Absolute path to the host's verified honeycomb-transport binary.
+        helper: &'a Path,
+        /// Each entry reserves one listener in this order.
+        channels: &'a [crate::HostChannel],
+    },
     /// A staged offline client with explicit loopback routes through a trusted broker.
     Restricted {
         /// Relative path of the executable in the build area.

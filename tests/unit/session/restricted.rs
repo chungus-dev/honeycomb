@@ -85,14 +85,14 @@ impl Fixture {
     }
 }
 
-fn endpoints(build: &Path) -> io::Result<Vec<SocketAddr>> {
+pub(super) fn endpoints(build: &Path) -> io::Result<Vec<SocketAddr>> {
     fs::read_to_string(build.join(ENDPOINTS_FILE))?
         .lines()
         .map(|line| line.parse().map_err(io::Error::other))
         .collect()
 }
 
-fn connect(addr: SocketAddr) -> io::Result<TcpStream> {
+pub(super) fn connect(addr: SocketAddr) -> io::Result<TcpStream> {
     let stream = TcpStream::connect_timeout(&addr, TIMEOUT)?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;

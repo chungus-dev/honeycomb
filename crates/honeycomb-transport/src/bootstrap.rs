@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use honeycomb_core::{Protocol, Route};
+use honeycomb_core::{HostChannel, Protocol, Route};
 
 use crate::{MAX_SLOTS, TRANSPORT_VERSION};
 
@@ -27,24 +27,84 @@ fn accept_handle(seen: &mut HashSet<usize>, value: usize) -> bool {
     seen.len() <= MAX_SLOTS && value != 0 && value != usize::MAX && seen.insert(value)
 }
 
-/// Encode the peer's pipe handles in policy order, keeping remote addresses on the host.
-///
+#[derive(PartialEq, Eq)]
+enum Kind {
+    Tcp,
+    Udp,
+    Connect,
+}
+
+struct Binding {
+    ip: IpAddr,
+    kind: Kind,
+    slots: usize,
+}
+
+/// The helper sees only loopback listeners and handles.
+pub struct Layout(Vec<Binding>);
+
+impl Layout {
+    /// # Errors
+    /// Rejects invalid or excessive routes.
+    pub fn routes(routes: &[Route]) -> io::Result<Self> {
+        crate::rules::validate(routes)?;
+        Ok(Self(
+            routes
+                .iter()
+                .map(|route| Binding {
+                    ip: if route.target.is_ipv4() {
+                        Ipv4Addr::LOCALHOST.into()
+                    } else {
+                        Ipv6Addr::LOCALHOST.into()
+                    },
+                    kind: match route.protocol {
+                        Protocol::Tcp => Kind::Tcp,
+                        Protocol::Connect(_) => Kind::Connect,
+                        Protocol::Udp => Kind::Udp,
+                    },
+                    slots: route.slots,
+                })
+                .collect(),
+        ))
+    }
+
+    /// # Errors
+    /// Requires one to `MAX_SLOTS` host channels.
+    pub fn host(channels: &[HostChannel]) -> io::Result<Self> {
+        if !(1..=MAX_SLOTS).contains(&channels.len()) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(Self(
+            channels
+                .iter()
+                .map(|channel| Binding {
+                    ip: Ipv4Addr::LOCALHOST.into(),
+                    kind: match channel {
+                        HostChannel::Stream => Kind::Tcp,
+                        HostChannel::Datagram => Kind::Udp,
+                    },
+                    slots: 1,
+                })
+                .collect(),
+        ))
+    }
+}
+
 /// # Errors
-/// Rejects invalid routes, mismatched counts and invalid or repeated handles.
-pub fn encode(control: usize, routes: &[Route], mut pipes: &[usize]) -> io::Result<Vec<u8>> {
-    crate::rules::validate(routes)?;
+/// Rejects mismatched counts and invalid or repeated handles.
+pub fn encode(control: usize, layout: &Layout, mut pipes: &[usize]) -> io::Result<Vec<u8>> {
     let mut seen = HashSet::new();
     if !accept_handle(&mut seen, control) || !pipes.iter().all(|&h| accept_handle(&mut seen, h)) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut output = Vec::new();
     write!(output, "{TRANSPORT_VERSION}\n{control}")?;
-    for route in routes {
-        let family = if route.target.is_ipv4() { 4 } else { 6 };
-        let kind = match route.protocol {
-            Protocol::Tcp => "tcp",
-            Protocol::Connect(_) => "connect",
-            Protocol::Udp => "udp",
+    for route in &layout.0 {
+        let family = if route.ip.is_ipv4() { 4 } else { 6 };
+        let kind = match route.kind {
+            Kind::Tcp => "tcp",
+            Kind::Connect => "connect",
+            Kind::Udp => "udp",
         };
         let (group, rest) = pipes
             .split_at_checked(route.slots)
@@ -133,13 +193,10 @@ pub fn encode_ports(ports: &[u16]) -> io::Result<Vec<u8>> {
 /// Fails on incompatible, incomplete or conflicting listener assignments.
 pub async fn read_endpoints(
     control: &mut (impl tokio::io::AsyncRead + Unpin),
-    routes: &[Route],
+    layout: &Layout,
 ) -> io::Result<Vec<SocketAddr>> {
     use tokio::io::AsyncReadExt;
-
-    if !(1..=MAX_SLOTS).contains(&routes.len()) {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
+    let routes = &layout.0;
     let mut version = [0; TRANSPORT_VERSION.len()];
     control.read_exact(&mut version).await?;
     if version != TRANSPORT_VERSION.as_bytes() {
@@ -150,13 +207,8 @@ pub async fn read_endpoints(
     let mut seen = HashSet::with_capacity(routes.len());
     for route in routes {
         let port = control.read_u16().await?;
-        let ip = if route.target.is_ipv4() {
-            Ipv4Addr::LOCALHOST.into()
-        } else {
-            Ipv6Addr::LOCALHOST.into()
-        };
-        let local = SocketAddr::new(ip, port);
-        if port == 0 || !seen.insert((local, route.protocol == Protocol::Udp)) {
+        let local = SocketAddr::new(route.ip, port);
+        if port == 0 || !seen.insert((local, route.kind == Kind::Udp)) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         endpoints.push(local);
