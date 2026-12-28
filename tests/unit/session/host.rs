@@ -131,6 +131,58 @@ fn host_channels_are_local_to_each_session() -> io::Result<()> {
     fixtures::remove_empty_sandbox(sandbox)
 }
 
+#[tokio::test]
+#[ignore = "requires HONEYCOMB_TEST_HELPER"]
+async fn late_datagram_keeps_the_session_and_original_peer() -> io::Result<()> {
+    if process::probe::is_child() {
+        let local = endpoints(Path::new("."))?;
+        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let other = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        udp.set_read_timeout(Some(Duration::from_secs(5)))?;
+        udp.connect(local[1])?;
+        udp.send(b"open")?;
+        let mut reply = [0; 2];
+        assert_eq!(udp.recv(&mut reply)?, reply.len());
+        assert_eq!(&reply, b"ok");
+        drop(udp);
+
+        let mut control = connect(local[0])?;
+        control.write_all(&[1])?;
+        control.read_exact(&mut [0])?;
+        other.send_to(b"replacement", local[1])?;
+        control.write_all(&[2])?;
+        control.read_exact(&mut [0])?;
+        return Ok(());
+    }
+
+    let sandbox = fixtures::isolated_sandbox()?;
+    let mut session = start(&sandbox)?;
+    let udp = session.host_datagram(1)?;
+    let mut control = session.host_stream(0)?;
+    timeout(Duration::from_secs(10), async {
+        assert_eq!(udp.recv().await?, b"open");
+        udp.send(b"ok").await?;
+        assert_eq!(control.read_u8().await?, 1);
+        udp.send(b"late").await?;
+
+        // Keep the client alive while the helper receives the port-unreachable error.
+        let silence = Duration::from_millis(250);
+        assert!(timeout(silence, udp.recv()).await.is_err());
+        control.write_u8(1).await?;
+        assert_eq!(control.read_u8().await?, 2);
+        assert!(timeout(silence, udp.recv()).await.is_err());
+        control.write_u8(2).await
+    })
+    .await??;
+    let reason = session.wait_for_exit(Duration::from_secs(5))?;
+    assert!(
+        matches!(reason, Some(crate::ExitReason::Exited(s)) if s.success()),
+        "{reason:?}"
+    );
+    session.stop()?;
+    fixtures::remove_empty_sandbox(sandbox)
+}
+
 #[test]
 #[ignore = "requires HONEYCOMB_TEST_HELPER"]
 fn stopping_releases_blocked_host_writers() -> io::Result<()> {
