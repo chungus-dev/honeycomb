@@ -43,6 +43,36 @@ async fn datagrams_keep_the_first_sender_and_preserve_packet_boundaries() -> io:
 }
 
 #[tokio::test]
+async fn late_replies_do_not_mask_pipe_failure() -> io::Result<()> {
+    let local = local_socket().await?;
+    let client = local_socket().await?;
+    client.send_to(b"open", local.local_addr()?).await?;
+    let (mut host, pipe) = tokio::io::duplex(1);
+    let exchange = async {
+        let mut buf = [0; 4];
+        assert_eq!(wire::receive(&mut host, &mut buf).await?, buf.len());
+        drop(client);
+
+        // A one-byte pipe forces the relay to process each preceding frame.
+        for _ in 0..3 {
+            wire::send(&mut host, b"late").await?;
+        }
+        drop(host);
+        Ok::<_, io::Error>(())
+    };
+    let (sent, result) = timeout(wire::STALL, async {
+        tokio::join!(exchange, relay(pipe, local, None))
+    })
+    .await?;
+    let Err(error) = result else {
+        panic!("relay accepted a closed pipe");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    sent?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn outage_drops_datagrams_and_keeps_the_same_socket() -> io::Result<()> {
     let remote = local_socket().await?;
     let server = local_socket().await?;

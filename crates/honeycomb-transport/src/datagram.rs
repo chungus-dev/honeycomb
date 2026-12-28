@@ -12,13 +12,24 @@ const MAX_V6: usize = 65_527;
 /// Bind a single local sender to a single connected datagram socket.
 ///
 /// # Errors
-/// A framing, socket or pipe error closes this association.
+/// A framing, pipe or fatal socket error closes this association.
 #[cfg(windows)]
 pub async fn udp(
     socket: UdpSocket,
     pipe: tokio::net::windows::named_pipe::NamedPipeClient,
 ) -> io::Result<()> {
     relay(pipe, socket, None).await
+}
+
+fn local_packet<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    use io::ErrorKind::{ConnectionRefused, ConnectionReset};
+
+    // A closed UDP port can report a previous send on the next send or receive.
+    match result {
+        Ok(packet) => Ok(Some(packet)),
+        Err(e) if matches!(e.kind(), ConnectionReset | ConnectionRefused) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 pub(super) async fn relay(
@@ -48,8 +59,10 @@ pub(super) async fn relay(
                     continue;
                 };
                 received
+            } else if let Some(packet) = local_packet(received)? {
+                packet
             } else {
-                received?
+                continue;
             };
             if source != peer {
                 continue;
@@ -74,14 +87,11 @@ pub(super) async fn relay(
                 let Some(result) = net.while_online(write).await else {
                     continue;
                 };
-                let Some(size) = net.socket(result)? else {
-                    continue;
-                };
-                size
+                net.socket(result)?
             } else {
-                write.await?
+                local_packet(write.await)?
             };
-            if written != n {
+            if written.is_some_and(|size| size != n) {
                 return Err(io::ErrorKind::WriteZero.into());
             }
         }
