@@ -7,17 +7,45 @@ icon: Monitor
 | ---------------------------------------- | ------------------------------------------------------------------- |
 | `Headless`                               | Win32k calls are blocked. GUI dependencies may fail during startup. |
 | `Hidden`                                 | A private desktop that stays off screen.                            |
-| `Guarded`                                | A private desktop the host can show temporarily.                    |
+| `Guarded`                                | A private desktop with an independent return process.               |
 | `Shared`                                 | The host desktop, including visible screen contents.                |
 
 ## Guarded sessions
 
-`DesktopMode::Guarded` takes the path to [`honeycomb-desktop.exe`](/installation/#optional-helpers). Call [`present`](/api/session/#windowssessionpresent) from the active interactive desktop. While the client is visible, it receives keyboard and mouse input.
+Use `DesktopMode::Guarded` with [`honeycomb-desktop.exe`](/installation/#optional-helpers) built from the same revision. The client receives keyboard and mouse input while its desktop is visible.
 
-The call returns `true` if the client exits and `false` if the time expires or the host dismisses the desktop. The client keeps running after dismissal.
+[`present_guarded`](/api/session/#windowssessionpresent_guarded) accepts a shortcut and an optional deadline. Tell the user the shortcut before switching.
 
-## Dismissing a presentation
+```rust
+use honeycomb::{
+    CancelPresentation, EmergencyShortcut, PresentationOptions, PresentationResult,
+    WindowsSession,
+};
 
-Use [`SessionControl::dismiss`](/api/session/#sessioncontroldismiss) to close whichever presentation is active. It has no effect between presentations.
+pub fn show(
+    session: &mut WindowsSession,
+    cancel: &CancelPresentation,
+) -> std::io::Result<PresentationResult> {
+    let options = PresentationOptions {
+        shortcut: EmergencyShortcut::CtrlShift(9),
+        timeout: None,
+    };
+    session.present_guarded(&options, cancel)
+}
+```
 
-To target one specific presentation, give [`present_until`](/api/session/#windowssessionpresent_until) a fresh `CancelPresentation`. A delayed `cancel()` on that handle cannot dismiss the next presentation.
+Hold **Ctrl+Shift+F9** to return. Choose Ctrl+Shift or Ctrl+Alt with F1 through F11. The helper also checks held keys because a foreground application can suppress hotkey messages.
+
+If the shortcut fails, press **Ctrl+Alt+Del**, wait for the Windows security screen, then press **Esc**. Windows controls that screen. If Windows returns input to the private desktop, the helper switches back to the original one. A timeout cannot dismiss the Windows security screen.
+
+Use this mode at the PC with a keyboard attached. Remote Desktop sessions are unsupported. The host must start on the active default desktop. The helper must run outside any Windows job so it can survive the host. If a check fails or the shortcut is taken, the desktop stays hidden.
+
+Only Windows handles secure attention. Treat a shortcut as a request to return, never as proof of user identity.
+
+## Returning
+
+[`EmergencyReturn`](/api/desktop/#presentationresult) covers the shortcut, loss of input monitoring and a switch to another desktop. `Dismissed` means the host requested a return. `TimedOut` means the deadline elapsed. In each case the client can keep running. Call `present_guarded` again on the same session with a fresh cancellation handle. `Exited` means the client ended.
+
+Use [`SessionControl::dismiss`](/api/session/#sessioncontroldismiss) for the current presentation or [`CancelPresentation`](/api/desktop/#cancelpresentation) for a specific one. If the host dies, the helper restores the desktop and Windows closes the client job.
+
+[`present`](/api/session/#windowssessionpresent) and `present_until` require a finite timeout and return `true` only on client exit. They do not reserve a shortcut.

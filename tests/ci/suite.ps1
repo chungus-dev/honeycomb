@@ -21,7 +21,8 @@ if (!$tests) {
 $failed = @()
 foreach ($test in $tests) {
     Write-Output "Running $($test.Name)"
-    & $test.FullName --include-ignored --test-threads=4
+    # The runner has no interactive console for a desktop switch.
+    & $test.FullName --include-ignored --test-threads=4 --skip session::tests::desktop::interactive::
     if ($LASTEXITCODE) {
         $failed += $test.Name
     }

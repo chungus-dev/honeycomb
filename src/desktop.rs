@@ -8,6 +8,7 @@ use crate::{
 };
 pub use guard::CancelPresentation;
 pub(crate) use guard::Presentation;
+use honeycomb_core::{EmergencyShortcut, PresentationResult, guard as protocol};
 use std::io;
 use std::os::windows::io::OwnedHandle;
 use std::path::PathBuf;
@@ -100,15 +101,18 @@ impl Desktop {
         &self,
         client: &OwnedHandle,
         timeout_ms: u32,
+        shortcut: Option<EmergencyShortcut>,
         presentation: &Presentation,
         cancel: Option<&CancelPresentation>,
-    ) -> io::Result<bool> {
+    ) -> io::Result<PresentationResult> {
         let image = self
             .guard_image
             .as_deref()
             .ok_or(io::ErrorKind::Unsupported)?;
+        let key = protocol::shortcut_code(shortcut)?;
         let event = presentation.begin()?;
-        if let Some(result) = guard::wait_for(client, &event, cancel, None, 0)? {
+        let cancel = cancel.unwrap_or(&event);
+        if let Some(result) = guard::pending(client, &event, cancel)? {
             return Ok(result);
         }
         // SAFETY: The borrowed handle belongs to the calling thread.
@@ -116,24 +120,18 @@ impl Desktop {
         if original.is_null() || !active(original)? || active(self.handle)? {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let mut guard = guard::Guard::start(image, &self.name, timeout_ms)?;
-        if let Some(result) = guard::wait_for(client, &event, cancel, Some(&guard), 0)? {
-            return Ok(result);
-        }
+        let guard =
+            guard::Guard::start(image, &self.name, client, &event, cancel, timeout_ms, key)?;
         if !active(original)? {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        // SAFETY: The host owns the desktop and explicitly requested presentation.
-        check(unsafe { SwitchDesktop(self.handle) })?;
-        guard.armed = true;
-        let result = guard::wait_for(client, &event, cancel, Some(&guard), timeout_ms);
-        // Never take focus back from a different desktop such as the secure desktop.
+        let result = guard.show();
+        // Recover if the guard itself died while our desktop still has input.
         if active(self.handle)? {
             // SAFETY: The caller is still attached to its original desktop.
             check(unsafe { SwitchDesktop(original) })?;
         }
-        guard.armed = false;
-        result.map(Option::unwrap_or_default)
+        result
     }
 }
 
