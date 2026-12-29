@@ -6,6 +6,7 @@ use std::sync::Arc;
 use honeycomb_core::{Sandbox, SandboxError, SandboxPolicy, SandboxSession, StagedFile};
 
 use super::{WindowsSandbox, WindowsSession, broker};
+use crate::LaunchArgument;
 use crate::{desktop::DesktopMode, disk, files::Files, job, network, process, profile::ProfileSid};
 
 impl WindowsSandbox {
@@ -13,7 +14,8 @@ impl WindowsSandbox {
         &self,
         command: impl FnOnce(&Files) -> io::Result<process::Command>,
     ) -> Result<SuspendedClient, SandboxError> {
-        let mut client = SuspendedClient::create(command, self).map_err(SandboxError::Prepare)?;
+        let mut client = SuspendedClient::prepare(self, |files, _| Ok((command(files)?, None)))
+            .map_err(SandboxError::Prepare)?;
         client.verify_or_stop()?;
         Ok(client)
     }
@@ -26,20 +28,41 @@ impl WindowsSandbox {
         arguments: &[&str],
         transport: Option<(&Path, honeycomb_transport::Policy)>,
     ) -> Result<SuspendedClient, SandboxError> {
-        let mut client = self.suspend(|workspace| {
+        self.stage_with(executable, files, budget, transport, |cmd, _| {
+            cmd.arguments(arguments)
+        })
+    }
+
+    fn stage_with(
+        &self,
+        executable: &Path,
+        files: &[StagedFile<'_>],
+        budget: u64,
+        transport: Option<(&Path, honeycomb_transport::Policy)>,
+        arguments: impl FnOnce(
+            process::Command,
+            Option<&mut broker::Prepared>,
+        ) -> io::Result<process::Command>,
+    ) -> Result<SuspendedClient, SandboxError> {
+        let mut client = SuspendedClient::prepare(self, |workspace, sid| {
             let (image, remaining) = workspace.stage(executable, files, budget, self.disk)?;
-            if let Some((helper, _)) = &transport {
+            let mut broker = if let Some((helper, policy)) = transport {
                 broker::stage(workspace, helper, remaining, self.disk)?;
-            }
-            process::Command::new(&image)?.arguments(arguments)
-        })?;
-        if let Some((_, policy)) = transport {
-            client.transport = Some(
-                broker::Prepared::new(&client, policy, &self.local_data).map_err(|error| {
-                    SandboxError::Prepare(crate::cleanup::report(error, client.session.stop()))
-                })?,
-            );
-        }
+                Some(broker::Prepared::new(
+                    workspace,
+                    sid,
+                    self.limits,
+                    policy,
+                    &self.local_data,
+                )?)
+            } else {
+                None
+            };
+            let command = arguments(process::Command::new(&image)?, broker.as_mut())?;
+            Ok((command, broker))
+        })
+        .map_err(SandboxError::Prepare)?;
+        client.verify_or_stop()?;
         Ok(client)
     }
 }
@@ -52,6 +75,37 @@ impl Sandbox for WindowsSandbox {
         policy: &SandboxPolicy<'_>,
     ) -> Result<impl FnOnce() -> Result<Self::Session, SandboxError>, SandboxError> {
         let client = match policy {
+            SandboxPolicy::Network {
+                executable,
+                arguments,
+                files,
+                max_bytes,
+                helper,
+                channels,
+                routes,
+                proxy,
+            } => {
+                let policy =
+                    honeycomb_transport::Policy::combined(channels, routes, *proxy, self.rates)
+                        .map_err(SandboxError::PolicyDenied)?;
+                self.stage_with(
+                    executable,
+                    files,
+                    *max_bytes,
+                    Some((helper, policy)),
+                    |command, transport| {
+                        let endpoints = if arguments
+                            .iter()
+                            .any(|a| matches!(a, LaunchArgument::Endpoint { .. }))
+                        {
+                            transport.ok_or(io::ErrorKind::NotConnected)?.bind()?
+                        } else {
+                            &[]
+                        };
+                        command.network_arguments(arguments, endpoints)
+                    },
+                )?
+            }
             SandboxPolicy::Offline {
                 executable,
                 arguments,
@@ -119,15 +173,18 @@ pub(crate) struct SuspendedClient {
 }
 
 impl SuspendedClient {
-    fn create(
-        command: impl FnOnce(&Files) -> io::Result<process::Command>,
+    fn prepare(
         sandbox: &WindowsSandbox,
+        command: impl FnOnce(
+            &Files,
+            &ProfileSid,
+        ) -> io::Result<(process::Command, Option<broker::Prepared>)>,
     ) -> io::Result<Self> {
         let job = sandbox.limits.create()?;
         let (mut files, sid) = Files::prepare(&sandbox.home)?;
         let paths = files.paths();
-        let (process, thread, desktop) = command(&files)
-            .and_then(|cmd| {
+        let ((process, thread, desktop), mut transport) = command(&files, &sid)
+            .and_then(|(cmd, transport)| {
                 cmd.spawn(
                     &sid,
                     &job,
@@ -136,6 +193,7 @@ impl SuspendedClient {
                     &sandbox.desktop,
                     sandbox.limits.processes,
                 )
+                .map(|handles| (handles, transport))
             })
             .map_err(|err| crate::cleanup::report(err, files.cleanup()))?;
         let job = Arc::new(job::Client::new(job, sandbox.limits.processes));
@@ -152,17 +210,17 @@ impl SuspendedClient {
             desktop,
             files,
         };
-        session
-            .files
-            .bind(&session.process)
-            .map_err(|error| crate::cleanup::report(error, session.stop()))?;
+        session.files.bind(&session.process).map_err(|error| {
+            drop(transport.take());
+            crate::cleanup::report(error, session.stop())
+        })?;
         Ok(Self {
             thread,
             sid,
             limits: sandbox.limits,
             disk: sandbox.disk,
             headless: matches!(sandbox.desktop, DesktopMode::Headless),
-            transport: None,
+            transport,
             session,
         })
     }

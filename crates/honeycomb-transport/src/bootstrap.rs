@@ -16,6 +16,9 @@ pub enum Listener {
         proxy: bool,
         pipes: Vec<usize>,
     },
+    Proxy {
+        pipes: Vec<usize>,
+    },
     Udp {
         ip: IpAddr,
         pipe: usize,
@@ -32,6 +35,7 @@ enum Kind {
     Tcp,
     Udp,
     Connect,
+    Proxy,
 }
 
 struct Binding {
@@ -44,6 +48,41 @@ struct Binding {
 pub struct Layout(Vec<Binding>);
 
 impl Layout {
+    /// Combine listeners in endpoint order and enforce the shared slot budget.
+    ///
+    /// # Errors
+    /// Requires at least one listener and at most `MAX_SLOTS` pipes.
+    pub fn combined(
+        channels: &[HostChannel],
+        routes: &[Route],
+        proxy_slots: usize,
+    ) -> io::Result<Self> {
+        let mut listeners = Vec::new();
+        if !channels.is_empty() {
+            listeners.extend(Self::host(channels)?.0);
+        }
+        if !routes.is_empty() {
+            listeners.extend(Self::routes(routes)?.0);
+        }
+        if proxy_slots != 0 {
+            listeners.push(Binding {
+                ip: Ipv4Addr::LOCALHOST.into(),
+                kind: Kind::Proxy,
+                slots: proxy_slots,
+            });
+        }
+        let mut available = MAX_SLOTS;
+        for listener in &listeners {
+            available = available
+                .checked_sub(listener.slots)
+                .ok_or(io::ErrorKind::InvalidInput)?;
+        }
+        if listeners.is_empty() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(Self(listeners))
+    }
+
     /// # Errors
     /// Rejects invalid or excessive routes.
     pub fn routes(routes: &[Route]) -> io::Result<Self> {
@@ -104,6 +143,7 @@ pub fn encode(control: usize, layout: &Layout, mut pipes: &[usize]) -> io::Resul
         let kind = match route.kind {
             Kind::Tcp => "tcp",
             Kind::Connect => "connect",
+            Kind::Proxy => "proxy",
             Kind::Udp => "udp",
         };
         let (group, rest) = pipes
@@ -147,7 +187,7 @@ pub fn read(input: impl Read) -> io::Result<(usize, Vec<Listener>)> {
     let mut listeners = Vec::new();
     for line in lines {
         let mut fields = line.split(' ');
-        let ip = match fields.next() {
+        let ip: IpAddr = match fields.next() {
             Some("4") => Ipv4Addr::LOCALHOST.into(),
             Some("6") => Ipv6Addr::LOCALHOST.into(),
             _ => return Err(io::ErrorKind::InvalidData.into()),
@@ -155,6 +195,7 @@ pub fn read(input: impl Read) -> io::Result<(usize, Vec<Listener>)> {
         let kind = fields.next().ok_or(io::ErrorKind::InvalidData)?;
         let pipes = fields.map(&mut handle).collect::<io::Result<Vec<_>>>()?;
         let listener = match (kind, pipes.as_slice()) {
+            ("proxy", [_, ..]) if ip.is_ipv4() => Listener::Proxy { pipes },
             ("udp", &[pipe]) => Listener::Udp { ip, pipe },
             ("tcp" | "connect", [_, ..]) => Listener::Tcp {
                 ip,

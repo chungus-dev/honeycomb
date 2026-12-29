@@ -105,7 +105,7 @@ impl WindowsSession {
     }
 
     fn release_jobs(&mut self) -> io::Result<()> {
-        self.signals.revoke_udp();
+        self.signals.revoke_network();
         let stopped = self.signals.stop_tree();
         if stopped.is_ok() {
             self.job.take();
@@ -301,6 +301,21 @@ impl WindowsSession {
             return Ok(&[]);
         }
         Ok(broker.endpoints())
+    }
+
+    /// Take the host controller for the dynamic CONNECT listener once.
+    /// Dropping the controller denies new requests and revokes existing tunnels.
+    ///
+    /// # Errors
+    /// Fails if the session stopped or the controller is absent or already taken.
+    pub fn connect_proxy(&mut self) -> io::Result<crate::ConnectProxy> {
+        if self.network_state()? == NetworkState::Stopped {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        self.broker
+            .as_mut()
+            .and_then(|broker| broker.proxy.take())
+            .ok_or_else(|| io::ErrorKind::NotConnected.into())
     }
 
     fn host_endpoint(&mut self, index: usize) -> io::Result<&mut Option<HostEndpoint>> {

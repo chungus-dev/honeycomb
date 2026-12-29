@@ -25,6 +25,22 @@ pub struct StagedFile<'a> {
     pub area: FileArea,
 }
 
+/// One argument for a networked client. Substitution happens before quoting.
+#[derive(Clone, Copy, Debug)]
+pub enum LaunchArgument<'a> {
+    /// Pass this value unchanged.
+    Literal(&'a str),
+    /// Insert the assigned loopback address and port into a single argument.
+    Endpoint {
+        /// Zero-based listener index in the session endpoint list.
+        index: usize,
+        /// Text before the address.
+        prefix: &'a str,
+        /// Text after the port.
+        suffix: &'a str,
+    },
+}
+
 /// Executable, arguments and resources for one launch.
 pub enum SandboxPolicy<'a> {
     /// Run a verified, host-protected executable in place.
@@ -67,6 +83,26 @@ pub enum SandboxPolicy<'a> {
         helper: &'a Path,
         /// Listeners are assigned in this order.
         routes: &'a [crate::Route],
+    },
+    /// Combine host channels, fixed routes and an optional CONNECT proxy.
+    /// Listeners appear in that order. All share the session's limits.
+    Network {
+        /// Relative path of the executable in the build area.
+        executable: &'a Path,
+        /// Arguments may refer to a listener by index.
+        arguments: &'a [LaunchArgument<'a>],
+        /// Files to stage in the private workspace.
+        files: &'a [StagedFile<'a>],
+        /// Includes the transport image.
+        max_bytes: u64,
+        /// Absolute path to the host's verified honeycomb-transport binary.
+        helper: &'a Path,
+        /// Local channels in host handle order.
+        channels: &'a [crate::HostChannel],
+        /// Fixed destinations selected by the host.
+        routes: &'a [crate::Route],
+        /// Dynamic public CONNECT listener. Omit to disable it.
+        proxy: Option<crate::ConnectProxyPolicy>,
     },
 }
 

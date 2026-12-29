@@ -135,3 +135,18 @@ fn host_peer_is_invisible_to_the_helper() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn proxy_reserves_one_listener_and_shares_the_slot_limit() -> io::Result<()> {
+    let host = [HostChannel::Stream];
+    let routes = mixed_routes()?;
+    let layout = Layout::combined(&host, &routes, 2)?;
+    let spec = encode(1, &layout, &[2, 3, 4, 5, 6, 7, 8])?;
+    let (_, listeners) = read(spec.as_slice())?;
+    assert_eq!(listeners.len(), 5);
+    assert_eq!(listeners[4], Listener::Proxy { pipes: vec![7, 8] });
+    assert!(Layout::combined(&[], &[], 0).is_err());
+    assert!(Layout::combined(&host, &routes, MAX_SLOTS - 4).is_err());
+    assert!(Layout::combined(&host, &routes, MAX_SLOTS - 5).is_ok());
+    Ok(())
+}

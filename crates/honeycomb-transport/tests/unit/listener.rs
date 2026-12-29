@@ -13,7 +13,15 @@ async fn invalid_broker_reply_stops_the_listener() -> io::Result<()> {
             client.write_all(REQUEST).await?;
         }
         broker.write_u8(reply).await?;
-        let result = timeout(wire::STALL, serve(&listener, &mut local, proxy)).await?;
+        let result = timeout(
+            wire::STALL,
+            serve(
+                &listener,
+                &mut local,
+                if proxy { Mode::Fixed } else { Mode::Tcp },
+            ),
+        )
+        .await?;
         assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::InvalidData));
     }
     Ok(())
@@ -43,7 +51,7 @@ async fn refused_tunnels_leave_the_slot_ready_for_the_next_client() -> io::Resul
         Ok(())
     };
     tokio::select! {
-        result = serve(&listener, &mut local, true) => result,
+        result = serve(&listener, &mut local, Mode::Fixed) => result,
         result = timeout(HANDSHAKE, exchange) => result?,
     }
 }

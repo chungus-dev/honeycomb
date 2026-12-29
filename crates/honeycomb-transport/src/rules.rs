@@ -3,8 +3,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use honeycomb_core::{HostChannel, Protocol, Route, RouteScope};
 
-/// Maximum combined slot count across all routes in a session.
-pub const MAX_SLOTS: usize = 16;
+use crate::MAX_SLOTS;
 
 pub(super) fn validate(routes: &[Route]) -> io::Result<()> {
     if routes.is_empty() {
@@ -46,8 +45,22 @@ pub(super) fn host_peers(channels: &[HostChannel]) -> io::Result<Vec<Route>> {
     Ok(peers)
 }
 
+pub(super) fn normalize_authority(authority: &str) -> Option<String> {
+    let (_, port) = authority.split_once(':')?;
+    let port = port.parse::<u16>().ok()?;
+    (allowed_port(port) && valid_authority(authority, port)).then(|| authority.to_ascii_lowercase())
+}
+
+pub(super) fn valid_proxy_target(authority: &str, target: SocketAddr) -> bool {
+    valid_authority(authority, target.port()) && valid(target, &Protocol::Tcp, RouteScope::Public)
+}
+
+fn allowed_port(port: u16) -> bool {
+    !matches!(port, 0 | 53 | 853 | 5353 | 5355)
+}
+
 fn valid(target: SocketAddr, mode: &Protocol, scope: RouteScope) -> bool {
-    if matches!(target.port(), 0 | 53 | 853 | 5353 | 5355) {
+    if !allowed_port(target.port()) {
         return false;
     }
     if let Protocol::Connect(authority) = mode

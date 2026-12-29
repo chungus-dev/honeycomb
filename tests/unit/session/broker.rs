@@ -1,5 +1,6 @@
-use honeycomb_core::{Protocol, Route, RouteScope, SandboxError};
+use honeycomb_core::{Protocol, Route, RouteScope, SandboxError, SandboxSession};
 
+use super::super::SuspendedClient;
 use super::*;
 
 struct Fixture {
@@ -42,7 +43,13 @@ impl Fixture {
                 command(files)
             })
             .map_err(io::Error::other)?;
-        let transport = Prepared::new(&client, policy, &self.owner.local_data)?;
+        let transport = Prepared::new(
+            &client.session.files,
+            &client.sid,
+            client.limits,
+            policy,
+            &self.owner.local_data,
+        )?;
         Ok((client, transport))
     }
 }

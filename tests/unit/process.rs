@@ -134,3 +134,24 @@ fn wait_time_cannot_be_a_poll_or_an_infinite_wait() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn listener_substitution_preserves_argument_boundaries() -> io::Result<()> {
+    use crate::LaunchArgument::{Endpoint, Literal};
+    let address = "[::1]:45000".parse().map_err(io::Error::other)?;
+    let image = Path::new(r"C:\client.exe");
+    let args = [
+        Literal("{endpoint}"),
+        Endpoint {
+            index: 0,
+            prefix: "a \"b=",
+            suffix: "\\",
+        },
+    ];
+    let command = Command::new(image)?.network_arguments(&args, &[address])?;
+    let expected = Command::new(image)?.arguments(&["{endpoint}", "a \"b=[::1]:45000\\"])?;
+    assert_eq!(command.line, expected.line);
+    assert!(Command::new(image)?.network_arguments(&args, &[]).is_err());
+    Ok(())
+}

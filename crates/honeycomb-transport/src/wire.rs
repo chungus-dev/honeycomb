@@ -89,28 +89,56 @@ pub(super) async fn pump(
     network: Option<&Network>,
     connected_reply: bool,
 ) -> io::Result<bool> {
+    relay(
+        pipe,
+        socket,
+        network,
+        connected_reply,
+        None::<std::future::Pending<()>>,
+    )
+    .await
+}
+
+pub(super) async fn proxy_tunnel(
+    pipe: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    mut socket: tokio::io::BufReader<tokio::net::TcpStream>,
+    network: Option<&Network>,
+    stop: impl Future<Output = ()>,
+) -> io::Result<()> {
+    if relay(pipe, &mut socket, network, network.is_none(), Some(stop)).await? {
+        socket.get_ref().set_zero_linger()?;
+    }
+    Ok(())
+}
+
+async fn relay(
+    pipe: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    socket: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    network: Option<&Network>,
+    connected_reply: bool,
+    stop: Option<impl Future<Output = ()>>,
+) -> io::Result<bool> {
     use std::sync::atomic::{AtomicBool, Ordering};
     const CHUNK: usize = 16 * 1024;
+    let dynamic = stop.is_some();
     let (mut input, mut output) = tokio::io::split(pipe);
     let reset = AtomicBool::new(false);
     let stop_reading = Notify::new();
     let draining = Notify::new();
+    let stop_writing = Notify::new();
     let activity = Notify::new();
     let abort = || {
         if !reset.swap(true, Ordering::SeqCst) {
             stop_reading.notify_one();
+            stop_writing.notify_one();
             draining.notify_one();
         }
     };
-    if connected_reply
-        && timeout(
-            STALL,
-            socket.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n"),
-        )
-        .await?
-        .is_err()
-    {
-        abort();
+    if connected_reply {
+        let reply = socket.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n");
+        if !matches!(timeout(SOCKET_STALL, reply).await, Ok(Ok(()))) {
+            abort();
+        }
     }
     let (mut rx, mut tx) = tokio::io::split(socket);
     let outbound = async {
@@ -118,7 +146,7 @@ pub(super) async fn pump(
         loop {
             let read = tokio::select! {
                 biased;
-                () = stop_reading.notified() => None,
+                () = stop_reading.notified() => (!reset.load(Ordering::SeqCst)).then_some(0),
                 result = transfer(network, rx.read(&mut buf)) => result.ok(),
             };
             let Some(n) = read else {
@@ -145,39 +173,58 @@ pub(super) async fn pump(
             if let Some(net) = network {
                 net.budget.stream(n).await?;
             }
-            if !reset.load(Ordering::SeqCst) && deliver(network, &mut tx, &buf[..n]).await.is_err()
-            {
-                abort();
+            if !reset.load(Ordering::SeqCst) {
+                tokio::select! {
+                    biased;
+                    () = stop_writing.notified() => {}
+                    result = deliver(network, &mut tx, &buf[..n]) => {
+                        if result.is_err() { abort(); }
+                    }
+                }
             }
             if n == 0 {
+                if dynamic {
+                    stop_reading.notify_one();
+                }
                 return Ok(());
             }
             activity.notify_one();
         }
     };
-    {
-        let pump = async {
-            tokio::try_join!(inbound, outbound)?;
-            Ok::<_, io::Error>(())
-        };
-        tokio::pin!(pump);
-        loop {
-            tokio::select! {
-                biased;
-                () = draining.notified() => {}
-                result = &mut pump => {
-                    result?;
-                    break;
-                }
-                () = activity.notified() => continue,
-                () = tokio::time::sleep(IDLE) => abort(),
-            }
-            // Reuse the slot only after both directions have finished their frames.
-            timeout(STALL, &mut pump).await??;
-            break;
-        }
-    }
+    let pump = async {
+        tokio::try_join!(inbound, outbound)?;
+        Ok::<_, io::Error>(())
+    };
+    supervise(pump, stop, &activity, &draining, abort).await?;
     Ok(reset.load(Ordering::SeqCst))
+}
+
+async fn supervise(
+    pump: impl Future<Output = io::Result<()>>,
+    stop: Option<impl Future<Output = ()>>,
+    activity: &Notify,
+    draining: &Notify,
+    abort: impl Fn(),
+) -> io::Result<()> {
+    let revoked = async {
+        match stop {
+            Some(stop) => stop.await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(pump, revoked);
+    loop {
+        tokio::select! {
+            biased;
+            () = &mut revoked => abort(),
+            () = draining.notified() => {}
+            result = &mut pump => return result,
+            () = activity.notified() => continue,
+            () = tokio::time::sleep(IDLE) => abort(),
+        }
+        // Reuse the slot only after both directions have finished their frames.
+        return timeout(STALL, &mut pump).await?;
+    }
 }
 
 #[cfg(test)]

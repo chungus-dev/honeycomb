@@ -19,20 +19,57 @@ pub async fn tcp(
     mut pipe: tokio::net::windows::named_pipe::NamedPipeClient,
     proxy: bool,
 ) -> io::Result<()> {
-    serve(&listener, &mut pipe, proxy).await
+    serve(
+        &listener,
+        &mut pipe,
+        if proxy { Mode::Fixed } else { Mode::Tcp },
+    )
+    .await
+}
+
+/// Serve a reusable dynamic CONNECT slot in the isolated helper.
+///
+/// # Errors
+/// Stops on terminal listener or pipe errors.
+#[cfg(windows)]
+pub async fn proxy_tcp(
+    listener: std::sync::Arc<TcpListener>,
+    mut pipe: tokio::net::windows::named_pipe::NamedPipeClient,
+) -> io::Result<()> {
+    serve(&listener, &mut pipe, Mode::Dynamic).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Tcp,
+    Fixed,
+    Dynamic,
 }
 
 async fn serve(
     listener: &TcpListener,
     pipe: &mut (impl AsyncRead + AsyncWrite + Unpin),
-    proxy: bool,
+    mode: Mode,
 ) -> io::Result<()> {
+    let proxy = mode != Mode::Tcp;
     loop {
-        let (stream, source) = listener.accept().await?;
+        let (stream, source) = match listener.accept().await {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                continue;
+            }
+            result => result?,
+        };
         if !source.ip().is_loopback() {
             continue;
         }
-        stream.set_nodelay(true)?;
+        if stream.set_nodelay(true).is_err() {
+            continue;
+        }
         let mut stream = BufReader::new(stream);
 
         let header = if proxy {
@@ -46,11 +83,25 @@ async fn serve(
         } else {
             Vec::new()
         };
+        if mode == Mode::Dynamic && !stream.buffer().is_empty() {
+            continue;
+        }
         wire::send(pipe, &header).await?;
-        let result = timeout(HANDSHAKE + Duration::from_secs(1), pipe.read_u8()).await??;
+        let result = if mode == Mode::Dynamic {
+            let Some(status) = super::dynamic::reply(pipe, stream.get_ref()).await? else {
+                continue;
+            };
+            status
+        } else {
+            timeout(HANDSHAKE + Duration::from_secs(1), pipe.read_u8()).await??
+        };
         let response: &[u8] = match (result, proxy) {
             (OPEN, _) => {
-                wire::tunnel(pipe, stream, None, proxy).await?;
+                if mode == Mode::Dynamic {
+                    wire::proxy_tunnel(pipe, stream, None, std::future::pending()).await?;
+                } else {
+                    wire::tunnel(pipe, stream, None, proxy).await?;
+                }
                 continue;
             }
             (FAILED, false) => continue,

@@ -13,7 +13,7 @@ const pages = [
   [
     "Sandbox",
     "Box",
-    "WindowsSandbox ProcessPolicy Launch CancelLaunch Sandbox SandboxPolicy StagedFile FileArea",
+    "WindowsSandbox ProcessPolicy Launch CancelLaunch Sandbox SandboxPolicy LaunchArgument StagedFile FileArea",
   ],
   [
     "Session",
@@ -23,7 +23,7 @@ const pages = [
   [
     "Networking",
     "Network",
-    "Route RouteScope Protocol HostChannel HostDatagram ProtectedUdp NetworkState NetworkLimits MAX_SLOTS ENDPOINTS_FILE",
+    "Route RouteScope Protocol ConnectProxyPolicy ConnectProxy ConnectRequest HostChannel HostDatagram ProtectedUdp NetworkState NetworkLimits MAX_SLOTS ENDPOINTS_FILE",
   ],
   [
     "Desktop",

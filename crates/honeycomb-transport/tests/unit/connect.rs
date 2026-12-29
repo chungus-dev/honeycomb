@@ -42,3 +42,30 @@ async fn preserve_early_bytes_and_bound_headers() -> io::Result<()> {
     assert_eq!(source.len(), 1);
     Ok(())
 }
+
+#[test]
+fn dynamic_authorities_require_a_canonical_port_and_an_ascii_name() {
+    use crate::rules::normalize_authority;
+    for target in [
+        "site.test",
+        "site.test:0443",
+        "site.test:+443",
+        "site.test:53",
+        "site.test:0",
+        "site.test:65536",
+        "127.0.0.1:443",
+        "[::1]:443",
+        "a@site.test:443",
+        "site.test.:443",
+        "site.test:443/path",
+        "example..org:443",
+        "a.0x1:443",
+    ] {
+        assert!(normalize_authority(target).is_none(), "{target}");
+    }
+    let valid = b"CONNECT Site.Test:443 HTTP/1.1\r\nHost: site.test:443\r\n\r\n";
+    assert_eq!(
+        parse(valid).and_then(normalize_authority).as_deref(),
+        Some("site.test:443")
+    );
+}

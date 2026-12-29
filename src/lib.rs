@@ -45,12 +45,14 @@ pub use self::{
 pub use cache_index::CacheUsage;
 #[cfg(windows)]
 pub use honeycomb_core::{
-    CancelLaunch, ENDPOINTS_FILE, EmergencyShortcut, FileArea, HostChannel, Launch,
-    PresentationOptions, PresentationResult, Protocol, Route, RouteScope, Sandbox, SandboxError,
-    SandboxPolicy, SandboxSession, SessionPaths, StagedFile,
+    CancelLaunch, ConnectProxyPolicy, ENDPOINTS_FILE, EmergencyShortcut, FileArea, HostChannel,
+    Launch, LaunchArgument, PresentationOptions, PresentationResult, Protocol, Route, RouteScope,
+    Sandbox, SandboxError, SandboxPolicy, SandboxSession, SessionPaths, StagedFile,
 };
 #[cfg(windows)]
-pub use honeycomb_transport::{HostDatagram, MAX_SLOTS, NetworkLimits, ProtectedUdp};
+pub use honeycomb_transport::{
+    ConnectProxy, ConnectRequest, HostDatagram, MAX_SLOTS, NetworkLimits, ProtectedUdp,
+};
 pub use manifest::Blob;
 pub use output::{OutputPolicy, OutputRule};
 

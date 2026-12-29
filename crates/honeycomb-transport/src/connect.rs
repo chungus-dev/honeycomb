@@ -22,6 +22,10 @@ pub(super) async fn header(input: &mut (impl AsyncBufRead + Unpin)) -> io::Resul
 }
 
 pub(super) fn allowed(data: &[u8], authority: &str) -> bool {
+    parse(data).is_some_and(|target| target.eq_ignore_ascii_case(authority))
+}
+
+pub(super) fn parse(data: &[u8]) -> Option<&str> {
     if !data.starts_with(b"CONNECT ")
         || !data.ends_with(b"\r\n\r\n")
         || data.len() > MAX
@@ -29,34 +33,32 @@ pub(super) fn allowed(data: &[u8], authority: &str) -> bool {
             .split_inclusive(|&b| b == b'\n')
             .any(|line| !line.ends_with(b"\r\n"))
     {
-        return false;
+        return None;
     }
     let mut fields = [httparse::EMPTY_HEADER; 32];
     let mut req = httparse::Request::new(&mut fields);
     if !matches!(req.parse(data), Ok(httparse::Status::Complete(n)) if n == data.len())
         || req.method != Some("CONNECT")
         || req.version != Some(1)
-        || !req
-            .path
-            .is_some_and(|target| target.eq_ignore_ascii_case(authority))
     {
-        return false;
+        return None;
     }
+    let authority = req.path?;
     let mut host = false;
     for field in req.headers.iter() {
         if field.name.eq_ignore_ascii_case("Host") {
             if host || !field.value.eq_ignore_ascii_case(authority.as_bytes()) {
-                return false;
+                return None;
             }
             host = true;
         } else if ["Transfer-Encoding", "Content-Length", "Upgrade", "Expect"]
             .iter()
             .any(|key| field.name.eq_ignore_ascii_case(key))
         {
-            return false;
+            return None;
         }
     }
-    host
+    host.then_some(authority)
 }
 
 #[cfg(test)]
