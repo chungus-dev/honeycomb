@@ -12,9 +12,11 @@ use honeycomb_core::{ENDPOINTS_FILE, FileArea, Launch, Protocol, Route, RouteSco
 use windows_sys::Win32::System::Threading::TerminateProcess;
 
 use super::network::expect_blocked;
+use super::tree;
 use super::{
     Sandbox, SandboxError, SandboxPolicy, SandboxSession, WindowsSandbox, WindowsSession, process,
 };
+use crate::ProcessPolicy;
 use crate::fixtures::{self, isolated_sandbox, remove_empty_sandbox};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -162,6 +164,20 @@ fn echo(addr: SocketAddr, udp: bool) -> io::Result<()> {
 #[test]
 #[ignore = "requires HONEYCOMB_TEST_SERVER and HONEYCOMB_TEST_HELPER"]
 fn explicit_routes_only() -> io::Result<()> {
+    check_routes(ProcessPolicy::Single)
+}
+
+#[test]
+#[ignore = "requires HONEYCOMB_TEST_SERVER and HONEYCOMB_TEST_HELPER"]
+fn descendants_use_only_explicit_routes() -> io::Result<()> {
+    if process::probe::is_child() && env::var_os(tree::ROLE).is_none() {
+        assert!(tree::spawn("network")?.wait()?.success());
+        return Ok(());
+    }
+    check_routes(ProcessPolicy::Tree { max_processes: 2 })
+}
+
+fn check_routes(policy: ProcessPolicy) -> io::Result<()> {
     if process::probe::is_child() {
         let addresses = endpoints(Path::new("."))?;
         let input = fs::read_to_string("../input/control")?;
@@ -189,7 +205,7 @@ fn explicit_routes_only() -> io::Result<()> {
         }
         return fs::write("../data/checked", []);
     }
-    let sandbox = isolated_sandbox()?;
+    let sandbox = isolated_sandbox()?.with_process_policy(policy)?;
     let fixture = Fixture::new()?;
     for route in &fixture.routes {
         if route.protocol == Protocol::Udp {
@@ -229,14 +245,16 @@ fn explicit_routes_only() -> io::Result<()> {
 #[ignore = "requires HONEYCOMB_TEST_SERVER and HONEYCOMB_TEST_HELPER"]
 fn helper_loss_revokes_client_without_polling() -> io::Result<()> {
     if process::probe::is_child() {
-        std::thread::sleep(Duration::from_secs(60));
-        return Ok(());
+        return tree::idle_child();
     }
-    let sandbox = isolated_sandbox()?;
+    let sandbox =
+        isolated_sandbox()?.with_process_policy(ProcessPolicy::Tree { max_processes: 2 })?;
     let fixture = Fixture::new()?;
     let files = [fixture.file()];
     let start = || fixture.start(&sandbox, &files);
     let mut session = start()?;
+    tree::wait_ready(&session)?;
+    let child = tree::descendant(&session, "child")?;
     assert_eq!(session.network_state()?, crate::NetworkState::Online);
     assert_eq!(session.endpoints()?.len(), fixture.routes.len());
     assert_eq!(
@@ -247,6 +265,7 @@ fn helper_loss_revokes_client_without_polling() -> io::Result<()> {
     // SAFETY: This test exclusively controls the helper started for this session.
     crate::check(unsafe { TerminateProcess(helper.as_raw_handle(), 1) })?;
     assert!(process::exited(&session.process, process::STOP_TIMEOUT_MS)?);
+    assert!(process::exited(&child, process::STOP_TIMEOUT_MS)?);
     assert_eq!(
         session.exit_reason()?,
         Some(crate::ExitReason::TransportLost)

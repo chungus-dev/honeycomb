@@ -11,7 +11,8 @@ mod protected;
 
 use super::network::expect_blocked;
 use super::restricted::{connect, endpoints};
-use crate::{NetworkState, WindowsSandbox, WindowsSession, fixtures, process};
+use super::tree;
+use crate::{NetworkState, ProcessPolicy, WindowsSandbox, WindowsSession, fixtures, process};
 
 fn start(sandbox: &WindowsSandbox) -> io::Result<WindowsSession> {
     with_channels(
@@ -83,6 +84,8 @@ async fn verify(
     other: [u16; 2],
     barrier: &tokio::sync::Barrier,
 ) -> io::Result<()> {
+    let broker = session.broker.as_ref().ok_or(io::ErrorKind::NotFound)?;
+    process::probe::verify_helper(&broker.peer)?;
     assert_eq!(session.network_state()?, NetworkState::Offline);
     assert!(session.host_stream(1).is_err());
     assert!(session.host_datagram(3).is_err());
@@ -110,9 +113,14 @@ async fn verify(
 #[ignore = "requires HONEYCOMB_TEST_HELPER"]
 fn host_channels_are_local_to_each_session() -> io::Result<()> {
     if process::probe::is_child() {
+        if std::env::var_os(tree::ROLE).is_none() {
+            assert!(tree::spawn("network")?.wait()?.success());
+            return Ok(());
+        }
         return exchange();
     }
-    let sandbox = fixtures::isolated_sandbox()?;
+    let sandbox = fixtures::isolated_sandbox()?
+        .with_process_policy(ProcessPolicy::Tree { max_processes: 2 })?;
     let mut first = start(&sandbox)?;
     let mut second = start(&sandbox)?;
     let ports = |session: &WindowsSession| -> io::Result<_> {

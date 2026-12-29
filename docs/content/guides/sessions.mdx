@@ -24,6 +24,8 @@ After launch, `session.control()?` gives another thread a handle to the running 
 | `finish_with_outputs(...)` | Until exit and export or timeout | Removed after [streaming](/guides/files/#streaming-output) or failure          |
 | `stop()`                   | Until termination or error       | Removed on success                                                             |
 
+Exit status belongs to the main process. When it exits, Honeycomb stops any remaining [child processes](/guides/limits/#processes). Finish writing output before the main process exits. Export requires an empty job and fails if a process joins during shutdown.
+
 A timeout in `wait_for_exit` leaves the client running. Both output methods stop it on timeout.
 
 Only [`ExitReason::Exited`](/api/session/#exitreason) carries a native process status. For a failed session, inspect the reason before deciding whether to retry. Call `stop` explicitly to receive cleanup errors.

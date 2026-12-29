@@ -84,7 +84,11 @@ impl Prepared {
         let client = session.process.try_clone()?;
         #[cfg(test)]
         let peer = self.helper.process.try_clone()?;
-        let job = session.job.take().ok_or(io::ErrorKind::NotFound)?;
+        let job = signals
+            .tree
+            .upgrade()
+            .or_else(|| session.job.take())
+            .ok_or(io::ErrorKind::NotFound)?;
         let helper_job = self.helper.job.take().ok_or(io::ErrorKind::NotFound)?;
         let worker = thread::Builder::new()
             .name("Honeycomb".into())

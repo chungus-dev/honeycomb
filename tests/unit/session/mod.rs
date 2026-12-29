@@ -10,6 +10,7 @@ mod outputs;
 mod profile;
 mod restricted;
 mod system;
+mod tree;
 
 use honeycomb_core::{Sandbox, SandboxError, SandboxPolicy};
 

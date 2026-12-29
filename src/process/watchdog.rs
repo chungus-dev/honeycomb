@@ -12,15 +12,26 @@ pub(crate) struct Watchdog {
     worker: thread::JoinHandle<io::Result<()>>,
 }
 
+#[cfg(windows)]
+struct ClientJob(std::sync::Arc<crate::job::Client>);
+
+#[cfg(windows)]
+impl Drop for ClientJob {
+    fn drop(&mut self) {
+        // Tree sessions retain the job to verify termination before export.
+        let _ = self.0.terminate();
+    }
+}
+
 impl Watchdog {
     #[cfg(windows)]
     pub(crate) fn start(
-        client: OwnedHandle,
+        client: std::sync::Arc<crate::job::Client>,
         helper: OwnedHandle,
         deadline: Instant,
         expired: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
-        Self::spawn((client, helper), deadline, expired)
+        Self::spawn((ClientJob(client), helper), deadline, expired)
     }
 
     fn spawn(
@@ -32,7 +43,7 @@ impl Watchdog {
         let worker = thread::Builder::new()
             .name("Honeycomb watchdog".into())
             .spawn(move || {
-                // Only this thread holds the jobs. A stalled runtime cannot delay their release.
+                // A stalled runtime must not delay termination.
                 let _jobs = jobs;
                 let result = monitor(&rx, deadline);
                 if result.is_err() {

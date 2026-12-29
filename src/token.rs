@@ -87,6 +87,25 @@ unsafe fn sid_string(sid: PSID) -> io::Result<String> {
 }
 
 pub(crate) fn verify(process: &OwnedHandle, sid: &ProfileSid) -> io::Result<()> {
+    // SAFETY: The profile owns the SID for the duration of verification.
+    unsafe { verify_sid(process, sid.as_ptr()) }
+}
+
+#[cfg(test)]
+pub(crate) fn verify_descendant(process: &OwnedHandle, root: &OwnedHandle) -> io::Result<()> {
+    let token = open(root.as_raw_handle())?;
+    let mut identity = WithSid::<TOKEN_APPCONTAINER_INFORMATION>::new();
+    // SAFETY: The queried SID stays in identity until verification completes.
+    unsafe {
+        query(&token, TokenAppContainerSid, &mut identity)?;
+        if identity.info.TokenAppContainer.is_null() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        verify_sid(process, identity.info.TokenAppContainer)
+    }
+}
+
+unsafe fn verify_sid(process: &OwnedHandle, expected: PSID) -> io::Result<()> {
     let token = open(process.as_raw_handle())?;
     let mut isolated = 0u32;
     let mut ui_access = 0u32;
@@ -120,8 +139,8 @@ pub(crate) fn verify(process: &OwnedHandle, sid: &ProfileSid) -> io::Result<()> 
 
     let actual = identity.info.TokenAppContainer;
     if isolated == 0 || capabilities.GroupCount != 0 || actual.is_null()
-        // SAFETY: The two SIDs remain owned by identity and sid.
-        || unsafe { EqualSid(actual, sid.as_ptr()) } == 0
+        // SAFETY: The caller holds expected and identity owns the queried SID.
+        || unsafe { EqualSid(actual, expected) } == 0
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,

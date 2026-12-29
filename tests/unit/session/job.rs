@@ -77,7 +77,7 @@ fn lose_owner(mut session: WindowsSession) -> io::Result<()> {
     let transfer = check(unsafe {
         DuplicateHandle(
             GetCurrentProcess(),
-            job.as_raw_handle(),
+            job.handle.as_raw_handle(),
             owner.as_raw_handle(),
             &raw mut remote,
             0,
@@ -163,7 +163,7 @@ fn changed_ui_limits_abort_start() -> io::Result<()> {
     // SAFETY: Only this suspended probe belongs to the test job.
     check(unsafe {
         SetInformationJobObject(
-            job.as_raw_handle(),
+            job.handle.as_raw_handle(),
             JobObjectBasicUIRestrictions,
             (&raw const ui).cast(),
             crate::win32_size(size_of_val(&ui))?,

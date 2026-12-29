@@ -38,6 +38,7 @@ pub use self::{
     content::{ContentLimits, ContentStore, Download},
     desktop::{CancelPresentation, DesktopMode},
     files::cache::CachedBlob,
+    job::ProcessPolicy,
     output::OutputReport,
     session::{ExitReason, NetworkState, SessionControl, WindowsSandbox, WindowsSession},
 };

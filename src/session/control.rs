@@ -2,11 +2,11 @@ use honeycomb_transport::UdpControl;
 use std::io;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::process::ExitStatus;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use tokio::sync::watch;
 use windows_sys::Win32::System::Threading::TerminateProcess;
 
-use crate::{check, desktop::Presentation, process};
+use crate::{check, desktop::Presentation, job, process};
 
 /// Forwarding status, independent of the remote server's availability.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +45,7 @@ pub enum ExitReason {
 
 #[derive(Default)]
 pub(crate) struct Signals {
+    pub(super) tree: Weak<job::Client>,
     pub(super) reason: OnceLock<ExitReason>,
     pub(super) udp: OnceLock<UdpControl>,
     pub(super) online: OnceLock<watch::Receiver<bool>>,
@@ -52,6 +53,22 @@ pub(crate) struct Signals {
 }
 
 impl Signals {
+    pub(crate) fn stop_tree(&self) -> io::Result<()> {
+        self.tree.upgrade().map_or(Ok(()), |tree| tree.stop_tree())
+    }
+
+    pub(crate) fn terminate(&self, process: &OwnedHandle) -> io::Result<()> {
+        if let Some(tree) = self.tree.upgrade() {
+            return tree.terminate();
+        }
+        // SAFETY: The handle targets only this session's client.
+        let result = check(unsafe { TerminateProcess(process.as_raw_handle(), 1) });
+        if result.is_err() && process::exited(process, 0)? {
+            return Ok(());
+        }
+        result
+    }
+
     pub(crate) fn finish(&self, reason: ExitReason) -> ExitReason {
         self.revoke_udp();
         *self.reason.get_or_init(|| {
@@ -138,14 +155,13 @@ impl SessionControl {
     /// Fails if Windows cannot query or stop the process.
     pub fn request_stop(&self) -> io::Result<()> {
         if self.exit_reason()?.is_some() {
-            return Ok(());
+            return self
+                .signals
+                .tree
+                .upgrade()
+                .map_or(Ok(()), |tree| tree.terminate());
         }
         self.signals.finish(ExitReason::Stopped);
-        // SAFETY: The handle targets only this session's single client.
-        let result = check(unsafe { TerminateProcess(self.process.as_raw_handle(), 1) });
-        if result.is_err() && process::exited(self.process.as_ref(), 0)? {
-            return Ok(());
-        }
-        result
+        self.signals.terminate(&self.process)
     }
 }

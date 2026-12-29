@@ -2,14 +2,13 @@ use std::fs;
 use std::io::{self, Read};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
-use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::os::windows::io::OwnedHandle;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::Arc;
 use std::thread;
 
 use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetDiskFreeSpaceExW};
-use windows_sys::Win32::System::Threading::TerminateProcess;
 
 use crate::{ExitReason, check, cleanup, files::path, local_path::MAX_DEPTH, process, profile};
 
@@ -104,12 +103,17 @@ impl Monitor {
             .name("Honeycomb disk".into())
             .spawn(move || {
                 loop {
-                    let exited = process::exited(&process, INTERVAL_MS);
-                    match exited.and_then(|done| inspect(&roots, limits).map(|()| done)) {
+                    let result = process::exited(&process, INTERVAL_MS).and_then(|exited| {
+                        if exited {
+                            signals.stop_tree()?;
+                        }
+                        inspect(&roots, limits)?;
+                        Ok(exited)
+                    });
+                    match result {
                         Ok(false) => (),
                         Ok(true) => return Ok(()),
                         Err(error) => {
-                            // Do not duplicate the job handles held by the network watchdog.
                             if !process::exited(&process, 0).unwrap_or(false) {
                                 signals.finish(match error.kind() {
                                     io::ErrorKind::StorageFull | io::ErrorKind::FileTooLarge => {
@@ -118,12 +122,8 @@ impl Monitor {
                                     io::ErrorKind::PermissionDenied => ExitReason::PolicyDenied,
                                     _ => ExitReason::Infrastructure,
                                 });
-                                let stop =
-                                    // SAFETY: The process handle remains live through termination.
-                                    check(unsafe { TerminateProcess(process.as_raw_handle(), 1) });
-                                return Err(cleanup::report(error, stop));
                             }
-                            return Err(error);
+                            return Err(cleanup::report(error, signals.terminate(&process)));
                         }
                     }
                 }

@@ -31,3 +31,7 @@ pub(crate) fn is_child() -> bool {
         .next()
         .is_some_and(|path| Path::new(&path).ends_with(IMAGE))
 }
+
+pub(crate) fn verify_helper(helper: &std::os::windows::io::OwnedHandle) -> io::Result<()> {
+    super::mitigations::verify(helper, true, crate::ProcessPolicy::Single)
+}

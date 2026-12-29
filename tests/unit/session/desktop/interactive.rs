@@ -2,11 +2,11 @@ use std::io;
 use std::ptr::null_mut;
 use std::time::Duration;
 
-use super::super::{SuspendedClient, probe_in};
+use super::super::{probe_in, tree};
 use super::Window;
 use crate::{
     CancelPresentation, DesktopMode, EmergencyShortcut, PresentationOptions, PresentationResult,
-    WindowsSandbox, WindowsSession, check, process,
+    ProcessPolicy, WindowsSandbox, WindowsSession, check, process,
 };
 use honeycomb_core::SandboxSession;
 
@@ -15,10 +15,9 @@ fn sandbox() -> io::Result<WindowsSandbox> {
     WindowsSandbox::new("tests", DesktopMode::Guarded(image.into()))
 }
 
-fn start() -> io::Result<WindowsSession> {
-    sandbox()?
-        .suspend(process::probe::stage)
-        .and_then(SuspendedClient::start)
+fn start(policy: ProcessPolicy) -> io::Result<WindowsSession> {
+    super::private_client(&sandbox()?.with_process_policy(policy)?)?
+        .start()
         .map_err(io::Error::other)
 }
 
@@ -26,12 +25,18 @@ fn start() -> io::Result<WindowsSession> {
 #[ignore = "requires an interactive console and HONEYCOMB_TEST_DESKTOP"]
 fn guarded_desktop_can_be_dismissed_and_shown_again() -> io::Result<()> {
     if process::probe::is_child() {
-        let _window = Window::create()?;
+        if std::env::var_os(tree::ROLE).is_none() {
+            tree::spawn("window")?.wait()?;
+            return Ok(());
+        }
+        let _window = super::private_window()?;
+        std::fs::write("../data/ready", [])?;
         std::thread::sleep(Duration::from_secs(60));
         return Ok(());
     }
 
-    let mut session = start()?;
+    let mut session = start(ProcessPolicy::Tree { max_processes: 2 })?;
+    tree::wait_ready(&session)?;
     let mut options = PresentationOptions {
         shortcut: EmergencyShortcut::CtrlShift(9),
         timeout: Some(Duration::from_millis(300)),
@@ -166,7 +171,7 @@ fn held_shortcut_returns_when_foreground_suppresses_hotkeys() -> io::Result<()> 
         return Err(io::ErrorKind::TimedOut.into());
     }
 
-    let mut session = start()?;
+    let mut session = start(ProcessPolicy::Single)?;
     let options = PresentationOptions {
         shortcut: EmergencyShortcut::CtrlShift(9),
         timeout: Some(Duration::from_secs(15)),

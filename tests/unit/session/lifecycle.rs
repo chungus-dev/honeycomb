@@ -129,7 +129,7 @@ fn changed_cpu_limit_aborts_start() -> io::Result<()> {
     let process = client.session.process.try_clone()?;
     let locked = lock_file(client.session.paths().writable_session)?;
     let job = client.session.job.as_ref().ok_or(io::ErrorKind::NotFound)?;
-    disable_cpu_limit(job)?;
+    disable_cpu_limit(&job.handle)?;
 
     let Err(SandboxError::PolicyDenied(error)) = client.start() else {
         panic!("Expected a policy rejection");
