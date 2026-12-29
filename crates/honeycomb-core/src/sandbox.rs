@@ -55,7 +55,7 @@ pub enum SandboxPolicy<'a> {
         /// Each entry reserves one listener in this order.
         channels: &'a [crate::HostChannel],
     },
-    /// A staged offline client with explicit loopback routes through a trusted broker.
+    /// A staged client with fixed destinations reached through a trusted broker.
     Restricted {
         /// Relative path of the executable in the build area.
         executable: &'a Path,

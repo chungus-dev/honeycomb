@@ -4,6 +4,7 @@ use super::*;
 fn reject_ambiguous_or_unbounded_routes() -> io::Result<()> {
     let target = "192.0.2.10:443".parse().map_err(io::Error::other)?;
     let route = |protocol, slots| Route {
+        scope: RouteScope::Public,
         target,
         protocol,
         slots,
@@ -27,14 +28,47 @@ fn reject_ambiguous_or_unbounded_routes() -> io::Result<()> {
 }
 
 #[test]
-fn reject_local_aliases_and_bad_authorities() -> io::Result<()> {
+fn each_destination_requires_its_exact_scope() -> io::Result<()> {
+    use RouteScope::{Loopback, Private, Public};
+
+    assert_eq!(RouteScope::default(), Public);
+    for (host, required) in [
+        ("127.0.0.1", Loopback),
+        ("::1", Loopback),
+        ("10.2.3.4", Private),
+        ("172.16.0.1", Private),
+        ("172.31.255.1", Private),
+        ("192.168.0.1", Private),
+        ("fd00::1", Private),
+        ("fdff:abcd::1", Private),
+        ("172.32.0.1", Public),
+        ("2606:4700:4700::1111", Public),
+    ] {
+        let ip = host.parse().map_err(io::Error::other)?;
+        let target = SocketAddr::new(ip, 443);
+        for scope in [Loopback, Private, Public] {
+            for protocol in [Protocol::Tcp, Protocol::Udp] {
+                assert_eq!(valid(target, &protocol, scope), scope == required, "{host}");
+            }
+            let connect = Protocol::Connect("service.test:443".into());
+            assert_eq!(
+                valid(target, &connect, scope),
+                required == Public && scope == Public
+            );
+        }
+        for port in [0, 53, 853, 5353, 5355] {
+            assert!(!valid(SocketAddr::new(ip, port), &Protocol::Udp, required));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn no_scope_accepts_special_addresses_or_aliases() -> io::Result<()> {
     for host in [
         "0.0.0.0",
-        "10.2.3.4",
         "100.65.0.1",
         "127.1.1.1",
-        "172.16.0.1",
-        "192.168.0.1",
         "169.254.169.254",
         "168.63.129.16",
         "192.31.196.1",
@@ -44,18 +78,46 @@ fn reject_local_aliases_and_bad_authorities() -> io::Result<()> {
         "224.0.0.1",
         "255.255.255.255",
         "::",
-        "::1",
         "fc00::1",
+        "fd00:ec2::254",
+        "fd20:ce::254",
         "fe80::1",
         "::ffff:192.0.2.10",
+        "::ffff:127.0.0.1",
+        "::ffff:10.1.2.3",
         "64:ff9b::1",
         "2002::1",
         "2001::1",
         "ff02::1",
     ] {
         let ip = host.parse().map_err(io::Error::other)?;
-        assert!(!valid(SocketAddr::new(ip, 443), &Protocol::Tcp), "{host}");
+        for scope in [
+            RouteScope::Public,
+            RouteScope::Loopback,
+            RouteScope::Private,
+        ] {
+            assert!(
+                !valid(SocketAddr::new(ip, 443), &Protocol::Tcp, scope),
+                "{host}"
+            );
+        }
     }
+    for (host, scope) in [
+        ("::1", RouteScope::Loopback),
+        ("fd12::1", RouteScope::Private),
+        ("2001:db8::1", RouteScope::Public),
+    ] {
+        let ip = host.parse().map_err(io::Error::other)?;
+        for (flow, zone) in [(0, 1), (1, 0)] {
+            let addr = std::net::SocketAddrV6::new(ip, 443, flow, zone);
+            assert!(!valid(addr.into(), &Protocol::Tcp, scope));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn connect_requires_the_exact_authority() -> io::Result<()> {
     let addr = "192.0.2.10:443".parse().map_err(io::Error::other)?;
     for name in [
         "localhost:443",
@@ -69,11 +131,11 @@ fn reject_local_aliases_and_bad_authorities() -> io::Result<()> {
         "*.example:443",
         "192.0.2.10:443",
     ] {
-        assert!(!valid(addr, &Protocol::Connect(name.into())));
-    }
-    assert!(valid(addr, &Protocol::Connect("service.test:443".into())));
-    for port in [0, 53, 853, 5353, 5355] {
-        assert!(!valid(SocketAddr::new(addr.ip(), port), &Protocol::Udp));
+        assert!(!valid(
+            addr,
+            &Protocol::Connect(name.into()),
+            RouteScope::Public
+        ));
     }
     Ok(())
 }

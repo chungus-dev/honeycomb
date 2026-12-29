@@ -1,7 +1,7 @@
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use honeycomb_core::{Protocol, Route};
+use honeycomb_core::{Protocol, Route, RouteScope};
 
 /// Maximum combined slot count across all routes in a session.
 pub const MAX_SLOTS: usize = 16;
@@ -19,7 +19,7 @@ pub(super) fn validate(routes: &[Route]) -> io::Result<()> {
             || routes[..index].iter().any(|other| {
                 other.target == route.target && (other.protocol == Protocol::Udp) == udp
             })
-            || !valid(route.target, &route.protocol)
+            || !valid(route.target, &route.protocol, route.scope)
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -28,18 +28,41 @@ pub(super) fn validate(routes: &[Route]) -> io::Result<()> {
     Ok(())
 }
 
-fn valid(target: SocketAddr, mode: &Protocol) -> bool {
+fn valid(target: SocketAddr, mode: &Protocol, scope: RouteScope) -> bool {
     if matches!(target.port(), 0 | 53 | 853 | 5353 | 5355) {
         return false;
     }
     if let Protocol::Connect(authority) = mode
-        && !valid_authority(authority, target.port())
+        && (scope != RouteScope::Public || !valid_authority(authority, target.port()))
     {
         return false;
     }
-    match target {
-        SocketAddr::V4(a) => {
-            let ip = a.ip();
+    if let SocketAddr::V6(v6) = target
+        && (v6.scope_id() != 0 || v6.flowinfo() != 0)
+    {
+        return false;
+    }
+    match scope {
+        RouteScope::Public => public(target.ip()),
+        RouteScope::Loopback => match target {
+            SocketAddr::V4(a) => *a.ip() == Ipv4Addr::LOCALHOST,
+            SocketAddr::V6(a) => a.ip().is_loopback(),
+        },
+        RouteScope::Private => match target {
+            SocketAddr::V4(a) => a.ip().is_private(),
+            SocketAddr::V6(a) => {
+                let [first, second, ..] = a.ip().segments();
+                // Exclude the AWS and Google Cloud service ranges within ULA.
+                (0xfd00..=0xfdff).contains(&first)
+                    && !matches!((first, second), (0xfd00, 0x0ec2) | (0xfd20, 0x00ce))
+            }
+        },
+    }
+}
+
+fn public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
             let [x, y, z, _] = ip.octets();
             !ip.is_private()
                 && !ip.is_loopback()
@@ -58,11 +81,9 @@ fn valid(target: SocketAddr, mode: &Protocol) -> bool {
                         | (198, 18..=19, _)
                 )
         }
-        SocketAddr::V6(a) => {
-            let [first, second, third, ..] = a.ip().segments();
-            a.scope_id() == 0
-                && a.flowinfo() == 0
-                && (0x2000..=0x3fff).contains(&first)
+        IpAddr::V6(ip) => {
+            let [first, second, third, ..] = ip.segments();
+            (0x2000..=0x3fff).contains(&first)
                 && first != 0x2002
                 && (first, second, third) != (0x2620, 0x4f, 0x8000)
                 && !(first == 0x2001 && second < 0x200)

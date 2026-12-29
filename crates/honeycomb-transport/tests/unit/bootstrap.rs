@@ -1,19 +1,24 @@
+use honeycomb_core::RouteScope;
+
 use super::*;
 
 fn mixed_routes() -> io::Result<[Route; 3]> {
     Ok([
         Route {
+            scope: RouteScope::Public,
             target: "192.0.2.1:443".parse().map_err(io::Error::other)?,
             protocol: Protocol::Connect("origin.test:443".into()),
             slots: 2,
         },
         Route {
-            target: "192.0.2.2:4000".parse().map_err(io::Error::other)?,
+            scope: RouteScope::Loopback,
+            target: "127.0.0.1:4000".parse().map_err(io::Error::other)?,
             protocol: Protocol::Udp,
             slots: 1,
         },
         Route {
-            target: "[2001:db8::1]:4000".parse().map_err(io::Error::other)?,
+            scope: RouteScope::Private,
+            target: "[fd12::1]:4000".parse().map_err(io::Error::other)?,
             protocol: Protocol::Tcp,
             slots: 1,
         },
@@ -79,6 +84,7 @@ fn handoff_rejects_duplicate_handles_and_invalid_channels() -> io::Result<()> {
     }
     let pipes: Vec<_> = (1..=MAX_SLOTS).collect();
     let routes = [Route {
+        scope: RouteScope::Public,
         target: "192.0.2.1:443".parse().map_err(io::Error::other)?,
         protocol: Protocol::Tcp,
         slots: MAX_SLOTS,
