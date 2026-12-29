@@ -36,7 +36,7 @@ The [slot limit](/api/networking/#max_slots) counts concurrent streams and UDP s
 
 ## Client
 
-[`ENDPOINTS_FILE`](/api/networking/#endpoints_file) points to `.honeycomb/endpoints` in the working directory. It lists one UTF-8 socket address per route or host channel in policy order. The host sees the same list through `session.endpoints()?`.
+[`ENDPOINTS_FILE`](/api/networking/#endpoints_file) points to `.honeycomb/endpoints` in the working directory. It lists one UTF-8 socket address per listener in policy order. The host sees the same list through `session.endpoints()?`.
 
 For the routes above, the first address accepts TCP and the second accepts UDP. Read the file again after each launch. Listener ports are assigned per session.
 
@@ -88,6 +88,77 @@ Take both handles once at the same channel index. `session.host_datagram(index)?
 
 The socket is bound to the selected source address and interface. The broker checks routes on network changes and at regular intervals. If it detects loss of the pinned route, it revokes all peers and stops the session with `ExitReason::RouteLost`. Stopping the session also closes retained handles and wakes pending operations.
 
+## Dynamic CONNECT
+
+Use [`SandboxPolicy::Network`](/api/sandbox/#sandboxpolicy) to combine host channels, fixed routes and an optional HTTP/1.1 CONNECT listener. The helper assigns addresses inside the container in that order. The proxy uses one endpoint regardless of its slot count.
+
+[`LaunchArgument::Endpoint`](/api/sandbox/#launchargument) inserts the assigned `IP:port` before the client is created. The prefix, address and suffix form one argument. Use `Literal` for other arguments.
+
+```rust
+use std::path::Path;
+
+use honeycomb::{ConnectProxyPolicy, LaunchArgument, SandboxPolicy, StagedFile};
+
+pub fn proxied<'a>(
+    executable: &'a Path,
+    files: &'a [StagedFile<'a>],
+    helper: &'a Path,
+    max_bytes: u64,
+) -> SandboxPolicy<'a> {
+    SandboxPolicy::Network {
+        executable,
+        arguments: &[LaunchArgument::Endpoint {
+            index: 0,
+            prefix: "--proxy-server=http://",
+            suffix: "",
+        }],
+        files,
+        helper,
+        max_bytes,
+        channels: &[],
+        routes: &[],
+        proxy: Some(ConnectProxyPolicy::default()),
+    }
+}
+```
+
+Take the [controller](/api/networking/#connectproxy) once with `session.connect_proxy()?`. Each unknown destination needs a host decision. Requests for the same lowercase ASCII name and port share one decision and deadline.
+
+```rust
+use std::io;
+use std::net::SocketAddr;
+
+use honeycomb::ConnectProxy;
+
+pub async fn handle_requests(
+    mut proxy: ConnectProxy,
+    lookup: impl Fn(&str) -> Option<SocketAddr>,
+    report: impl Fn(io::Error),
+) {
+    while let Some(request) = proxy.next_request().await {
+        let result = match lookup(request.authority()) {
+            Some(target) => request.allow(target),
+            None => request.deny(),
+        };
+        if let Err(error) = result
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            report(error);
+        }
+    }
+}
+```
+
+A client can disconnect while the host decides. `NotFound` means the request is no longer pending. Keep serving the queue.
+
+- `allow` and `proxy.grant(authority, target)` pin a [public](#route-scope) IPv4 or IPv6 address with the requested port. The broker never performs DNS lookups. Grants persist until revoked or the controller closes.
+- `proxy.revoke(authority)` cancels waiters and closes active tunnels for that destination. Revoke before changing the target. `revoke_all()` clears the entire table.
+- Dropping a request denies its group. Dropping the controller revokes all grants and denies further requests for the session. A late decision cannot approve a newer request.
+
+Clients must send a matching `Host` header and wait for `200` before sending tunnel data. IP literals and request bodies are rejected. The complete header must fit in 8 KiB and arrive within 5 seconds. Idle tunnels close after 60 seconds. The broker [cannot authenticate the site](/security/isolation/#network) inside a tunnel.
+
+By default the proxy reserves 8 of the session's 16 slots. Up to 8 clients can wait for 15 seconds, with room for 64 grants. [Configure](/api/networking/#connectproxypolicy) the pending limit within the reserved slots, the deadline from 1 ms to 60 seconds and the grant limit from 1 to 256. All listeners share the [session budget](/guides/limits/#network).
+
 ## Route scope
 
 Each [Route](/api/networking/#route) grants access to one IP, port and protocol for the session. The host must set [RouteScope](/api/networking/#routescope) on every route. A mismatch rejects the entire policy before the client starts.
@@ -106,10 +177,12 @@ Choose the scope independently of DNS results, redirects and client input. The b
 
 Ports `0`, `53`, `853`, `5353` and `5355` are blocked in every scope. Link-local, multicast, IPv4-mapped IPv6 and the service ranges `fd00:ec2::/32` and `fd20:ce::/32` are excluded.
 
-TCP and CONNECT cannot share a target. CONNECT checks the exact ASCII `host:port` and leaves TLS to the client. [Content downloads](/guides/content/) use public CONNECT routes only.
+Fixed TCP and CONNECT routes cannot share a target. CONNECT checks the exact ASCII `host:port` and leaves TLS to the client. [Content downloads](/guides/content/) use public CONNECT routes only.
 
 ## Connectivity loss
 
-For `Restricted` sessions, [`Paused`](/api/networking/#networkstate) suspends forwarding until all original routes are available. An established stream may time out during the pause. Reconnect to the same local listener if the session survives.
+For fixed routes, [`Paused`](/api/networking/#networkstate) suspends forwarding until all original routes are available. An established stream may time out during the pause. Reconnect to the same local listener if the session survives.
+
+The proxy closes affected tunnels on route loss. Reconnect when the pinned path returns. If the interface or source address changes, revoke and grant again. Local host channels remain available during a pause.
 
 `Online` means the broker permits forwarding. The remote service may still be unreachable.

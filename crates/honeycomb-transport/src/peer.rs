@@ -22,6 +22,19 @@ pub(super) async fn run() -> io::Result<()> {
                 tasks.spawn(honeycomb_transport::udp(socket, take_pipe(pipe)?));
                 addr
             }
+            Listener::Proxy { pipes } => {
+                let socket = tokio::net::TcpSocket::new_v4()?;
+                socket.bind((std::net::Ipv4Addr::LOCALHOST, 0).into())?;
+                let backlog = u32::try_from(pipes.len()).map_err(|_| io::ErrorKind::InvalidData)?;
+                let listener = Arc::new(socket.listen(backlog)?);
+                for pipe in pipes {
+                    tasks.spawn(honeycomb_transport::proxy_tcp(
+                        listener.clone(),
+                        take_pipe(pipe)?,
+                    ));
+                }
+                listener.local_addr()?
+            }
             Listener::Tcp { ip, proxy, pipes } => {
                 let listener = Arc::new(TcpListener::bind((ip, 0)).await?);
                 for pipe in pipes {

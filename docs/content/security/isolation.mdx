@@ -21,7 +21,10 @@ Staging grants access to copies. The original files keep their permissions. Wind
 
 ## Network
 
-Honeycomb checks the filtering services and rejects a client profile with a loopback exemption. The client and transport helper share a container in both network policies.
+Honeycomb checks the filtering services and rejects a client profile with a loopback exemption. The client and transport helper share a container.
 
 - [`Host`](/guides/networking/#host-channels) connects local listeners to the host through private pipes. A [protected UDP peer](/guides/networking/#protected-host-udp) gives the host a separate socket. The client cannot use it directly.
 - [`Restricted`](/guides/networking/) uses a host broker that owns the remote sockets and fixes their destinations before the client starts.
+- [`Network`](/guides/networking/#dynamic-connect) can also accept host approvals during the session.
+
+Treat each CONNECT authority as untrusted input. A grant pins the requested name and port to a public socket address. The broker cannot verify which site the client reaches on a shared IP, inspect TLS or identify the requesting process. A separate TCP route to the same address remains usable after a proxy grant is revoked.

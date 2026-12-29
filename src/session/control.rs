@@ -47,6 +47,7 @@ pub enum ExitReason {
 pub(crate) struct Signals {
     pub(super) tree: Weak<job::Client>,
     pub(super) reason: OnceLock<ExitReason>,
+    pub(super) proxy: OnceLock<honeycomb_transport::ProxyControl>,
     pub(super) udp: OnceLock<UdpControl>,
     pub(super) online: OnceLock<watch::Receiver<bool>>,
     pub(super) presentation: Presentation,
@@ -70,7 +71,7 @@ impl Signals {
     }
 
     pub(crate) fn finish(&self, reason: ExitReason) -> ExitReason {
-        self.revoke_udp();
+        self.revoke_network();
         *self.reason.get_or_init(|| {
             // A host operation can fail before the broker observes the closed socket.
             self.udp
@@ -81,7 +82,10 @@ impl Signals {
         })
     }
 
-    pub(super) fn revoke_udp(&self) {
+    pub(super) fn revoke_network(&self) {
+        if let Some(proxy) = self.proxy.get() {
+            proxy.close();
+        }
         if let Some(udp) = self.udp.get() {
             udp.revoke();
         }
@@ -89,7 +93,7 @@ impl Signals {
 
     pub(super) fn network(&self, process: &OwnedHandle) -> io::Result<NetworkState> {
         if process::exited(process, 0)? {
-            self.revoke_udp();
+            self.revoke_network();
             return Ok(NetworkState::Stopped);
         }
         if self.udp.get().is_some_and(|udp| !udp.is_open()) {

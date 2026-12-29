@@ -31,7 +31,7 @@ The monitor sums logical file sizes in `data` and the AppContainer profile. Writ
 
 ## Network
 
-[`with_network_limits`](/api/sandbox/#windowssandboxwith_network_limits) applies one budget across all routes or host channels in both directions. Each rate allows one second of burst credit.
+[`with_network_limits`](/api/sandbox/#windowssandboxwith_network_limits) applies one budget across fixed routes, host channels and proxy tunnels in both directions. Each rate allows one second of burst credit.
 
 | [NetworkLimits](/api/networking/#networklimits) | Default per second | Minimum |
 | ----------------------------------------------- | ------------------ | ------- |
@@ -41,4 +41,4 @@ The monitor sums logical file sizes in `data` and the AppContainer profile. Writ
 
 A [protected UDP peer](/guides/networking/#protected-host-udp) shares this budget. Receiving a client packet over IPC and forwarding it unchanged to the peer counts as two frames and twice the payload size.
 
-In `Host` and `Restricted` sessions, exceeding a rate stops the client with `ExitReason::NetworkLimit`. The HTTPS download worker waits for credit.
+In `Host`, `Restricted` and `Network` sessions, exceeding a rate stops the client with `ExitReason::NetworkLimit`. The HTTPS download worker waits for credit.

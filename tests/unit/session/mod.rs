@@ -8,6 +8,7 @@ mod lifecycle;
 mod network;
 mod outputs;
 mod profile;
+mod proxy;
 mod restricted;
 mod system;
 mod tree;

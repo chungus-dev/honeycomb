@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
+use std::time::Duration;
 
-/// Relative to the build directory. One UTF-8 loopback address per route or host channel, in policy order.
+/// Relative to the build directory. One UTF-8 loopback address per listener, in policy order.
 pub const ENDPOINTS_FILE: &str = ".honeycomb/endpoints";
 
 /// A session-local listener. Only the host can use a configured remote peer.
@@ -76,4 +77,52 @@ pub fn valid_connect_host(host: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
+}
+
+/// Maximum combined slot count across all listeners in a session.
+pub const MAX_SLOTS: usize = 16;
+
+/// Upper bound used by the helper while waiting for the host.
+pub const MAX_DECISION_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Limits for a session's optional dynamic HTTP CONNECT listener.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConnectProxyPolicy {
+    /// Concurrent connections, including those waiting for approval.
+    pub max_connections: usize,
+    /// Number of connections that may wait for a decision, at most `max_connections`.
+    pub max_pending: usize,
+    /// Session grants, including those without an open connection (1 to 256).
+    pub max_grants: usize,
+    /// Deadline shared by all clients waiting for the same authority.
+    pub decision_timeout: Duration,
+}
+
+impl Default for ConnectProxyPolicy {
+    fn default() -> Self {
+        Self {
+            max_connections: 8,
+            max_pending: 8,
+            max_grants: 64,
+            decision_timeout: Duration::from_secs(15),
+        }
+    }
+}
+
+impl ConnectProxyPolicy {
+    /// Check the listener limits before starting the helper.
+    ///
+    /// # Errors
+    /// Requires 1 to 16 connections, a positive pending limit no larger than
+    /// the slot count, 1 to 256 grants and a deadline from 1 ms to 60 s.
+    pub fn validate(self) -> std::io::Result<()> {
+        if !(1..=MAX_SLOTS).contains(&self.max_connections)
+            || !(1..=self.max_connections).contains(&self.max_pending)
+            || !(1..=256).contains(&self.max_grants)
+            || !(Duration::from_millis(1)..=MAX_DECISION_TIMEOUT).contains(&self.decision_timeout)
+        {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        Ok(())
+    }
 }

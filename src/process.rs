@@ -42,33 +42,69 @@ impl Command {
         Ok(Self { application, line })
     }
 
+    #[cfg(windows)]
+    pub(crate) fn network_arguments(
+        mut self,
+        args: &[crate::LaunchArgument<'_>],
+        endpoints: &[std::net::SocketAddr],
+    ) -> io::Result<Self> {
+        use crate::LaunchArgument;
+        for arg in args {
+            match *arg {
+                LaunchArgument::Literal(text) => self.argument(text.encode_utf16())?,
+                LaunchArgument::Endpoint {
+                    index,
+                    prefix,
+                    suffix,
+                } => {
+                    let address = endpoints
+                        .get(index)
+                        .ok_or(io::ErrorKind::InvalidInput)?
+                        .to_string();
+                    self.argument(
+                        prefix
+                            .encode_utf16()
+                            .chain(address.encode_utf16())
+                            .chain(suffix.encode_utf16()),
+                    )?;
+                }
+            }
+        }
+        Ok(self)
+    }
+
     pub(crate) fn arguments(mut self, args: &[&str]) -> io::Result<Self> {
+        for arg in args {
+            self.argument(arg.encode_utf16())?;
+        }
+        Ok(self)
+    }
+
+    fn argument(&mut self, units: impl Iterator<Item = u16>) -> io::Result<()> {
         const QUOTE: u16 = b'"' as u16;
         const SLASH: u16 = b'\\' as u16;
         self.line.pop();
         let line = &mut self.line;
-        for arg in args {
-            line.extend([u16::from(b' '), QUOTE]);
-            // CRT quoting doubles backslashes before a quote, including the closing one.
-            let mut slashes = 0;
-            for unit in arg.encode_utf16() {
-                if unit == 0 || line.len() >= MAX_COMMAND_UNITS {
-                    return Err(io::ErrorKind::InvalidInput.into());
-                }
-                if unit == QUOTE {
-                    line.extend(std::iter::repeat_n(SLASH, slashes + 1));
-                }
-                line.push(unit);
-                slashes = if unit == SLASH { slashes + 1 } else { 0 };
-            }
-            line.extend(std::iter::repeat_n(SLASH, slashes));
-            line.push(QUOTE);
-            if line.len() >= MAX_COMMAND_UNITS {
+        line.extend([u16::from(b' '), QUOTE]);
+        // CRT quoting doubles backslashes before a quote, including the closing one.
+        let mut slashes = 0;
+        for unit in units {
+            if unit == 0 || line.len() >= MAX_COMMAND_UNITS {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
+            if unit == QUOTE {
+                line.extend(std::iter::repeat_n(SLASH, slashes + 1));
+            }
+            line.push(unit);
+            slashes = if unit == SLASH { slashes + 1 } else { 0 };
+        }
+        line.extend(std::iter::repeat_n(SLASH, slashes));
+        line.push(QUOTE);
+        if line.len() >= MAX_COMMAND_UNITS {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
         line.push(0);
-        Ok(self)
+        Ok(())
     }
 }
 

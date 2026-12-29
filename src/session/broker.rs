@@ -11,9 +11,10 @@ use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use honeycomb_core::{ENDPOINTS_FILE, SandboxSession};
+use honeycomb_core::ENDPOINTS_FILE;
 use honeycomb_transport::{HostEndpoint, Policy, bootstrap};
 use tokio::io::AsyncReadExt;
+use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::{MissedTickBehavior, interval, timeout};
@@ -22,7 +23,7 @@ use changes::Changes;
 use helper::Helper;
 pub(super) use helper::stage;
 
-use super::{ExitReason, SuspendedClient, WindowsSession};
+use super::{ExitReason, WindowsSession};
 use crate::process::watchdog::{self, Watchdog};
 use crate::{network, process, profile::ProfileSid};
 
@@ -34,7 +35,28 @@ struct Connected {
     host: Vec<Option<HostEndpoint>>,
 }
 
+struct Bound {
+    runtime: Option<Runtime>,
+    connection: Option<(Channels, Connected)>,
+}
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        // Preparation can be cancelled from inside the caller's Tokio runtime.
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+fn runtime() -> io::Result<Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+}
+
 pub(super) struct Prepared {
+    bound: Option<Box<Bound>>,
     helper: Helper,
     build: PathBuf,
     policy: Policy,
@@ -44,20 +66,49 @@ pub(super) struct Prepared {
 
 impl Prepared {
     pub(super) fn new(
-        client: &SuspendedClient,
+        files: &crate::files::Files,
+        sid: &ProfileSid,
+        limits: crate::job::Limits,
         policy: Policy,
         local_data: &Path,
     ) -> io::Result<Self> {
-        let build = client.session.paths().read_only_build.to_owned();
-        let helper = Helper::prepare(&build, local_data, &client.sid, client.limits)?;
-        network::verify_offline(&client.sid)?;
+        let build = files.paths().read_only_build.to_owned();
+        let helper = Helper::prepare(&build, local_data, sid, limits)?;
+        network::verify_offline(sid)?;
         Ok(Self {
+            bound: None,
             helper,
             build,
             policy,
             #[cfg(test)]
             on_check: None,
         })
+    }
+
+    pub(super) fn bind(&mut self) -> io::Result<&[SocketAddr]> {
+        // Keep the original listeners and their Tokio I/O driver through launch.
+        let bound = thread::scope(|scope| {
+            thread::Builder::new()
+                .name("Honeycomb bind".into())
+                .spawn_scoped(scope, || {
+                    let runtime = runtime()?;
+                    let connection =
+                        runtime.block_on(async { timeout(STARTUP, self.connect()).await })??;
+                    Ok::<_, io::Error>(Box::new(Bound {
+                        runtime: Some(runtime),
+                        connection: Some(connection),
+                    }))
+                })?
+                .join()
+                .map_err(|_| io::Error::other("Transport setup panicked"))?
+        })?;
+        let (_, endpoints) = self
+            .bound
+            .insert(bound)
+            .connection
+            .as_ref()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        Ok(&endpoints.addresses)
     }
 
     pub(super) fn start(self, session: &mut WindowsSession, sid: ProfileSid) -> io::Result<()> {
@@ -72,7 +123,14 @@ impl Prepared {
     ) -> io::Result<()> {
         self.helper.verify(&sid)?;
         let online = self.policy.connectivity();
+        let proxy = self.policy.take_proxy();
         let signals = session.signals.clone();
+        if let Some(control) = self.policy.proxy_control() {
+            signals
+                .proxy
+                .set(control)
+                .map_err(|_| io::ErrorKind::AlreadyExists)?;
+        }
         if let Some(control) = self.policy.udp_control() {
             signals
                 .udp
@@ -93,9 +151,10 @@ impl Prepared {
         let worker = thread::Builder::new()
             .name("Honeycomb".into())
             .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()?;
+                let runtime = match &mut self.bound {
+                    Some(bound) => bound.runtime.take().ok_or(io::ErrorKind::InvalidData)?,
+                    None => runtime()?,
+                };
                 let expired = signals.clone();
                 let guard = Watchdog::start(job, helper_job, deadline, move || {
                     expired.finish(ExitReason::Infrastructure);
@@ -104,7 +163,7 @@ impl Prepared {
                 if let Err(error) = &outcome {
                     signals.finish(failure(error));
                 } else {
-                    signals.revoke_udp();
+                    signals.revoke_network();
                 }
                 let watched = guard.finish();
                 drop(runtime);
@@ -133,6 +192,7 @@ impl Prepared {
                 .map_err(|_| io::ErrorKind::AlreadyExists)?;
         }
         session.broker = Some(Broker {
+            proxy,
             stop,
             worker,
             endpoints,
@@ -143,7 +203,7 @@ impl Prepared {
     }
 
     async fn run(
-        &self,
+        &mut self,
         sid: &ProfileSid,
         client: &OwnedHandle,
         ready: SyncSender<Connected>,
@@ -155,7 +215,10 @@ impl Prepared {
             .udp_control()
             .map(Changes::subscribe)
             .transpose()?;
-        let (mut channels, endpoints) = timeout(STARTUP, self.connect()).await??;
+        let (mut channels, endpoints) = match self.bound.take() {
+            Some(mut bound) => bound.connection.take().ok_or(io::ErrorKind::InvalidData)?,
+            None => timeout(STARTUP, self.connect()).await??,
+        };
         network::verify_offline(sid)?;
         self.policy.check_routes()?;
         if process::exited(&self.helper.process, 0)? || channels.try_join_next().is_some() {
@@ -241,6 +304,7 @@ impl Prepared {
 }
 
 pub(super) struct Broker {
+    pub(super) proxy: Option<crate::ConnectProxy>,
     stop: oneshot::Sender<()>,
     worker: thread::JoinHandle<io::Result<()>>,
     endpoints: Connected,
