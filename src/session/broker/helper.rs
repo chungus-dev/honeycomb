@@ -44,12 +44,19 @@ impl Helper {
         sid: &ProfileSid,
         limits: job::Limits,
     ) -> io::Result<Self> {
-        let limits = limits.with_resources(MEMORY_MIB, CPU_PERCENT)?;
+        let mut limits = limits.with_resources(MEMORY_MIB, CPU_PERCENT)?;
+        limits.processes = crate::ProcessPolicy::Single;
         let job = limits.create()?;
         let directory = build.join(DIRECTORY);
         let command = process::Command::new(&directory.join(IMAGE))?;
-        let (process, thread, _) =
-            command.spawn(sid, &job, &directory, local_data, &DesktopMode::Headless)?;
+        let (process, thread, _) = command.spawn(
+            sid,
+            &job,
+            &directory,
+            local_data,
+            &DesktopMode::Headless,
+            limits.processes,
+        )?;
         let helper = Self {
             job: Some(job),
             process,

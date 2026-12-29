@@ -202,49 +202,49 @@ fn presentation_requires_a_guard() -> io::Result<()> {
     client.session.stop()
 }
 
-#[test]
-fn private_desktop_is_assigned_before_window_creation() -> io::Result<()> {
+fn private_window() -> io::Result<Window> {
     use windows_sys::Win32::System::StationsAndDesktops::{
         DESKTOP_HOOKCONTROL, DESKTOP_SWITCHDESKTOP, GetThreadDesktop, GetUserObjectInformationW,
         OpenDesktopW, UOI_NAME,
     };
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-    if process::probe::is_child() {
-        let _window = Window::create()?;
-        let mut name = [0u16; 128];
-        let mut size = 0;
-        // SAFETY: The caller owns this thread and the buffer has 256 bytes.
-        check(unsafe {
-            GetUserObjectInformationW(
-                GetThreadDesktop(GetCurrentThreadId()),
-                UOI_NAME,
-                name.as_mut_ptr().cast(),
-                256,
-                &raw mut size,
-            )
-        })?;
-        let expected = fs::read("desktop")?;
-        assert_eq!(size as usize, expected.len());
+    let window = Window::create()?;
+    let mut name = [0u16; 128];
+    let mut size = 0;
+    // SAFETY: The caller owns this thread and the buffer has 256 bytes.
+    check(unsafe {
+        GetUserObjectInformationW(
+            GetThreadDesktop(GetCurrentThreadId()),
+            UOI_NAME,
+            name.as_mut_ptr().cast(),
+            256,
+            &raw mut size,
+        )
+    })?;
+    let expected = fs::read("desktop")?;
+    assert_eq!(size as usize, expected.len());
+    assert_eq!(
+        name.iter()
+            .copied()
+            .flat_map(u16::to_le_bytes)
+            .take(size as usize)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    for access in [DESKTOP_HOOKCONTROL, DESKTOP_SWITCHDESKTOP] {
+        // SAFETY: UOI_NAME returned the terminated name of this desktop.
+        let handle = unsafe { OpenDesktopW(name.as_ptr(), 0, 0, access) };
+        assert!(handle.is_null());
         assert_eq!(
-            name.iter()
-                .copied()
-                .flat_map(u16::to_le_bytes)
-                .take(size as usize)
-                .collect::<Vec<_>>(),
-            expected
+            io::Error::last_os_error().kind(),
+            io::ErrorKind::PermissionDenied
         );
-        for access in [DESKTOP_HOOKCONTROL, DESKTOP_SWITCHDESKTOP] {
-            // SAFETY: UOI_NAME returned the terminated name of this desktop.
-            let handle = unsafe { OpenDesktopW(name.as_ptr(), 0, 0, access) };
-            assert!(handle.is_null());
-            assert_eq!(
-                io::Error::last_os_error().kind(),
-                io::ErrorKind::PermissionDenied
-            );
-        }
-        return fs::write("../data/checked", []);
     }
-    let client = WindowsSandbox::new("tests", DesktopMode::Hidden)?
+    Ok(window)
+}
+
+fn private_client(sandbox: &WindowsSandbox) -> io::Result<super::SuspendedClient> {
+    let client = sandbox
         .suspend(process::probe::stage)
         .map_err(io::Error::other)?;
     let name = &client
@@ -260,7 +260,17 @@ fn private_desktop_is_assigned_before_window_creation() -> io::Result<()> {
             .flat_map(u16::to_le_bytes)
             .collect::<Vec<_>>(),
     )?;
-    super::run_probe(client)
+    Ok(client)
+}
+
+#[test]
+fn private_desktop_is_assigned_before_window_creation() -> io::Result<()> {
+    if process::probe::is_child() {
+        let _window = private_window()?;
+        return fs::write("../data/checked", []);
+    }
+    let sandbox = WindowsSandbox::new("tests", DesktopMode::Hidden)?;
+    super::run_probe(private_client(&sandbox)?)
 }
 
 #[test]

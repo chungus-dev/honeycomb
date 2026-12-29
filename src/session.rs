@@ -35,7 +35,7 @@ mod tests;
 pub struct WindowsSession {
     signals: Arc<Signals>,
     process: OwnedHandle,
-    job: Option<OwnedHandle>,
+    job: Option<Arc<crate::job::Client>>,
     broker: Option<broker::Broker>,
     monitor: Option<disk::Monitor>,
     files: Files,
@@ -106,11 +106,19 @@ impl WindowsSession {
 
     fn release_jobs(&mut self) -> io::Result<()> {
         self.signals.revoke_udp();
-        drop(self.job.take());
-        self.broker.take().map_or(Ok(()), broker::Broker::stop)
+        let stopped = self.signals.stop_tree();
+        if stopped.is_ok() {
+            self.job.take();
+        }
+        let broker = self.broker.take().map_or(Ok(()), broker::Broker::stop);
+        crate::cleanup::finish(stopped, broker)
     }
 
     fn cleanup(&mut self) -> io::Result<()> {
+        if self.job.is_some() {
+            // Leave the lease for recovery if the tree could still be writing.
+            return Ok(());
+        }
         self.desktop.take();
         let result = self.finish_monitor();
         crate::cleanup::finish(result, self.files.cleanup())
@@ -213,8 +221,10 @@ impl WindowsSession {
         if self.monitor.is_none() {
             return Err(io::Error::other("Session output is no longer available"));
         }
+        let tree = self.signals.tree.upgrade();
         self.release_jobs()?;
-        self.finish_monitor()
+        self.finish_monitor()?;
+        tree.map_or(Ok(()), |job| job.verify_export())
     }
 
     pub(crate) fn finish_output<T>(

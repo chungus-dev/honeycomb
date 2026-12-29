@@ -10,6 +10,8 @@ use windows_sys::Win32::System::Threading::{
     ProcessSystemCallDisablePolicy,
 };
 
+use crate::ProcessPolicy;
+
 // PROCESS_CREATION_MITIGATION_POLICY_*_ALWAYS_ON from winbase.h.
 const DISABLE_WIN32K: u64 = 1 << 28;
 const DISABLE_EXTENSION_POINTS: u64 = 1 << 32;
@@ -22,7 +24,11 @@ pub(super) const fn creation_policy(headless: bool) -> u64 {
     }
 }
 
-pub(super) fn verify(process: &OwnedHandle, headless: bool) -> io::Result<()> {
+pub(super) fn verify(
+    process: &OwnedHandle,
+    headless: bool,
+    processes: ProcessPolicy,
+) -> io::Result<()> {
     let process = process.as_raw_handle();
     let mut child = PROCESS_MITIGATION_CHILD_PROCESS_POLICY::default();
     let mut extensions = PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY::default();
@@ -47,7 +53,8 @@ pub(super) fn verify(process: &OwnedHandle, headless: bool) -> io::Result<()> {
             (&raw mut calls).cast(),
             size_of_val(&calls),
         ))?;
-        if child.Anonymous.Flags & 1 == 0
+        let children_blocked = child.Anonymous.Flags & 1 != 0;
+        if children_blocked != (processes == ProcessPolicy::Single)
             || extensions.Anonymous.Flags & 1 == 0
             || (headless && calls.Anonymous.Flags & 1 == 0)
         {

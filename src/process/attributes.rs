@@ -12,7 +12,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::System::WindowsProgramming::PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
 
-use crate::check;
+use crate::{ProcessPolicy, check};
 
 static CHILD_POLICY: u32 = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
 
@@ -26,6 +26,7 @@ impl<'a> Attributes<'a> {
         security: &'a SECURITY_CAPABILITIES,
         job: &'a HANDLE,
         mitigations: &'a u64,
+        processes: ProcessPolicy,
     ) -> io::Result<Self> {
         let entries = [
             (
@@ -49,7 +50,10 @@ impl<'a> Attributes<'a> {
                 size_of_val(&CHILD_POLICY),
             ),
         ];
-        let count = crate::win32_size(entries.len())?;
+        let entries = entries.into_iter().filter(|(key, _, _)| {
+            *key != PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY || processes == ProcessPolicy::Single
+        });
+        let count = crate::win32_size(entries.clone().count())?;
         let mut bytes = 0;
         // SAFETY: The null list requests the required buffer size.
         unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &raw mut bytes) };

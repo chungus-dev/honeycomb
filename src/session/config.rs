@@ -1,7 +1,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use crate::{DesktopMode, disk, job};
+use crate::{DesktopMode, ProcessPolicy, disk, job};
 
 /// Launches an executable in place or from an isolated copy.
 /// The caller is responsible for verifying the image and its location.
@@ -39,6 +39,24 @@ impl WindowsSandbox {
             disk: disk::Limits::default(),
             rates: crate::NetworkLimits::default(),
         })
+    }
+
+    /// Choose whether the client may start other executables. Defaults to `Single`.
+    /// The root's exit ends the session and stops remaining descendants.
+    /// Helpers and download workers always use `Single`.
+    ///
+    /// # Errors
+    /// Rejects limits outside `2..=256` and trees on a headless desktop.
+    /// `Win32k` restrictions cannot be guaranteed for child processes.
+    pub fn with_process_policy(mut self, policy: ProcessPolicy) -> io::Result<Self> {
+        if let ProcessPolicy::Tree { max_processes } = policy
+            && (!(2..=job::MAX_PROCESSES).contains(&max_processes)
+                || matches!(self.desktop, DesktopMode::Headless))
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.limits.processes = policy;
+        Ok(self)
     }
 
     /// Set per-session committed memory and CPU caps. CPU is relative to any parent job.
@@ -80,9 +98,9 @@ impl WindowsSandbox {
     }
 
     pub(crate) fn for_worker(&self) -> Self {
-        Self {
-            desktop: DesktopMode::Headless,
-            ..self.clone()
-        }
+        let mut worker = self.clone();
+        worker.desktop = DesktopMode::Headless;
+        worker.limits.processes = ProcessPolicy::Single;
+        worker
     }
 }

@@ -1,3 +1,6 @@
+mod client;
+pub(crate) use client::{Client, MAX_PROCESSES};
+
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{from_ref, null, null_mut};
@@ -34,7 +37,7 @@ const UI_LIMITS: u32 = JOB_OBJECT_UILIMIT_DESKTOP
     | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
     | JOB_OBJECT_UILIMIT_EXITWINDOWS
     | JOB_OBJECT_UILIMIT_GLOBALATOMS;
-const PROCESS_LIMIT: u32 = 1;
+
 const MIB: usize = 1024 * 1024;
 
 // JOB_OBJECT_UILIMIT_INJECTION in winnt.h, missing from windows-sys 0.61.
@@ -80,11 +83,36 @@ fn ui_limits() -> io::Result<u32> {
     Ok(mask)
 }
 
+/// Controls process creation in the client job.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProcessPolicy {
+    /// Block child creation and limit the job to the initial process.
+    #[default]
+    Single,
+    /// Allow any executable accessible to the client. Descendants share the
+    /// job limits and may use the session's channels. Windows does not
+    /// propagate every mitigation applied to the initial process.
+    Tree {
+        /// Maximum concurrent application processes, including the root (2 to 256).
+        max_processes: u32,
+    },
+}
+
+impl ProcessPolicy {
+    const fn limit(self) -> u32 {
+        match self {
+            Self::Single => 1,
+            Self::Tree { max_processes } => max_processes,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Limits {
     ui: u32,
     memory: usize,
     cpu_rate: u32,
+    pub(crate) processes: ProcessPolicy,
 }
 
 impl Limits {
@@ -97,7 +125,7 @@ impl Limits {
         check(unsafe { GlobalMemoryStatusEx(&raw mut status) })?;
         let half_ram_mib = u32::try_from(status.ullTotalPhys / 2 / MIB as u64)
             .map_err(|_| io::ErrorKind::InvalidData)?;
-        Self::new(ui_limits()?, half_ram_mib, 75)
+        Self::new(ui_limits()?, half_ram_mib, 75, ProcessPolicy::Single)
     }
 
     pub(crate) const fn limits_input_injection(self) -> bool {
@@ -105,10 +133,15 @@ impl Limits {
     }
 
     pub(crate) fn with_resources(self, memory_mib: u32, cpu_percent: u8) -> io::Result<Self> {
-        Self::new(self.ui, memory_mib, cpu_percent)
+        Self::new(self.ui, memory_mib, cpu_percent, self.processes)
     }
 
-    fn new(ui: u32, memory_mib: u32, cpu_percent: u8) -> io::Result<Self> {
+    fn new(
+        ui: u32,
+        memory_mib: u32,
+        cpu_percent: u8,
+        processes: ProcessPolicy,
+    ) -> io::Result<Self> {
         if memory_mib == 0 || !(1..=100).contains(&cpu_percent) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -122,6 +155,7 @@ impl Limits {
             ui,
             memory,
             cpu_rate: u32::from(cpu_percent) * 100,
+            processes,
         })
     }
 
@@ -132,7 +166,7 @@ impl Limits {
             JobMemoryLimit: self.memory,
             ..Default::default()
         };
-        limits.BasicLimitInformation.ActiveProcessLimit = PROCESS_LIMIT;
+        limits.BasicLimitInformation.ActiveProcessLimit = self.processes.limit();
         limits.BasicLimitInformation.LimitFlags = LIMITS;
         let cpu = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
             ControlFlags: CPU_FLAGS,
@@ -205,7 +239,7 @@ impl Limits {
         }
         let basic = limits.BasicLimitInformation;
         if basic.LimitFlags != LIMITS
-            || basic.ActiveProcessLimit != PROCESS_LIMIT
+            || basic.ActiveProcessLimit != self.processes.limit()
             || limits.JobMemoryLimit != self.memory
             || ui.UIRestrictionsClass != self.ui
         {

@@ -32,7 +32,7 @@ pub(crate) fn verify(
     headless: bool,
 ) -> io::Result<()> {
     limits.verify(job, process)?;
-    mitigations::verify(process, headless)?;
+    mitigations::verify(process, headless, limits.processes)?;
     token::verify(process, sid)
 }
 
@@ -96,6 +96,7 @@ impl Command {
         directory: &Path,
         local_data: &Path,
         mode: &DesktopMode,
+        processes: crate::ProcessPolicy,
     ) -> io::Result<(OwnedHandle, OwnedHandle, Option<Desktop>)> {
         let mut desktop = Desktop::create(sid, mode)?;
         let directory: Vec<_> = directory.as_os_str().encode_wide().chain([0]).collect();
@@ -105,7 +106,7 @@ impl Command {
         };
         let job_handle = job.as_raw_handle();
         let policy = mitigations::creation_policy(matches!(mode, DesktopMode::Headless));
-        let mut attributes = Attributes::new(&security, &job_handle, &policy)?;
+        let mut attributes = Attributes::new(&security, &job_handle, &policy, processes)?;
         let startup = STARTUPINFOEXW {
             StartupInfo: STARTUPINFOW {
                 lpDesktop: desktop.as_mut().map_or(null_mut(), |d| d.name.as_mut_ptr()),

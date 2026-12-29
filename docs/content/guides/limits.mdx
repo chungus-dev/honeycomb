@@ -3,6 +3,22 @@ title: Resource limits
 icon: Gauge
 ---
 
+## Processes
+
+The default is one client process. For applications that launch subprocesses, set [`with_process_policy`](/api/sandbox/#windowssandboxwith_process_policy) on the host.
+
+```rust
+use honeycomb::{ProcessPolicy, WindowsSandbox};
+
+pub fn allow_subprocesses(host: WindowsSandbox) -> std::io::Result<WindowsSandbox> {
+    host.with_process_policy(ProcessPolicy::Tree { max_processes: 12 })
+}
+```
+
+Choose a limit from 2 to 256 concurrent processes, including the main process. When one exits, its slot becomes available again. The tree shares the job's CPU and memory limits.
+
+[Child processes](/security/isolation/#child-processes) can run any executable the client can access. `Headless` rejects trees. Transport and download helpers remain single-process.
+
 ## CPU and memory
 
 [`with_resource_limits(memory_mib, cpu_percent)`](/api/sandbox/#windowssandboxwith_resource_limits) sets Windows job limits. The default is half of physical RAM in committed memory and 75% CPU. A parent job's CPU cap reduces the available share.

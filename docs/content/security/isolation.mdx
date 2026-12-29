@@ -7,7 +7,13 @@ icon: ShieldCheck
 
 Honeycomb creates the client suspended in a fresh AppContainer. The host checks the container SID and requires low or untrusted integrity, zero capabilities, no elevation and no UI access. A failed check aborts the launch.
 
-The client job permits one active process. It restricts clipboard access, desktop switching and changes to display settings. [`limits_input_injection`](/api/sandbox/#windowssandboxlimits_input_injection) reports whether Windows accepts the additional restriction on synthetic input.
+The client job restricts clipboard access, desktop switching and changes to display settings. [`limits_input_injection`](/api/sandbox/#windowssandboxlimits_input_injection) reports whether Windows accepts the additional restriction on synthetic input.
+
+## Child processes
+
+[`ProcessPolicy::Single`](/api/sandbox/#processpolicy) blocks child creation by default. [`Tree`](/guides/limits/#processes) allows the client to start any executable its token can access, including programs outside the workspace. Windows can apply different process mitigations to descendants. Honeycomb checks the initial process before it runs.
+
+Treat the entire tree as one client. Any descendant can use the session's local endpoints. A message on a host channel does not identify which process sent it.
 
 ## Files
 

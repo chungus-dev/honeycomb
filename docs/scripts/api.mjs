@@ -13,7 +13,7 @@ const pages = [
   [
     "Sandbox",
     "Box",
-    "WindowsSandbox Launch CancelLaunch Sandbox SandboxPolicy StagedFile FileArea",
+    "WindowsSandbox ProcessPolicy Launch CancelLaunch Sandbox SandboxPolicy StagedFile FileArea",
   ],
   [
     "Session",

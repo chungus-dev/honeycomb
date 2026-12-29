@@ -20,6 +20,7 @@ fn recovery_requires_an_abandoned_lease_and_an_exited_process() -> io::Result<()
         &stale.build,
         &base,
         &DesktopMode::Shared,
+        crate::ProcessPolicy::Single,
     )?;
     stale.bind(&client)?;
     drop(stale);

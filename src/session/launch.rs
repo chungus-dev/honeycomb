@@ -134,11 +134,17 @@ impl SuspendedClient {
                     paths.read_only_build,
                     &sandbox.local_data,
                     &sandbox.desktop,
+                    sandbox.limits.processes,
                 )
             })
             .map_err(|err| crate::cleanup::report(err, files.cleanup()))?;
+        let job = Arc::new(job::Client::new(job, sandbox.limits.processes));
+        let mut signals = super::Signals::default();
+        if matches!(sandbox.limits.processes, crate::ProcessPolicy::Tree { .. }) {
+            signals.tree = Arc::downgrade(&job);
+        }
         let mut session = WindowsSession {
-            signals: Arc::default(),
+            signals: Arc::new(signals),
             process,
             job: Some(job),
             broker: None,
@@ -169,7 +175,7 @@ impl SuspendedClient {
             .ok_or_else(|| io::Error::other("Missing job"))?;
         process::verify(
             &self.session.process,
-            job,
+            &job.handle,
             self.limits,
             &self.sid,
             self.headless,
