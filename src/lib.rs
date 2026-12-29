@@ -38,6 +38,7 @@ pub use self::{
     content::{ContentLimits, ContentStore, Download},
     desktop::{CancelPresentation, DesktopMode},
     files::cache::CachedBlob,
+    output::OutputReport,
     session::{ExitReason, NetworkState, SessionControl, WindowsSandbox, WindowsSession},
 };
 pub use cache_index::CacheUsage;
@@ -48,8 +49,9 @@ pub use honeycomb_core::{
     SandboxPolicy, SandboxSession, SessionPaths, StagedFile,
 };
 #[cfg(windows)]
-pub use honeycomb_transport::{HostDatagram, MAX_SLOTS, NetworkLimits};
+pub use honeycomb_transport::{HostDatagram, MAX_SLOTS, NetworkLimits, ProtectedUdp};
 pub use manifest::Blob;
+pub use output::{OutputPolicy, OutputRule};
 
 #[cfg(windows)]
 fn check(success: i32) -> io::Result<()> {

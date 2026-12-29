@@ -4,7 +4,7 @@ use tokio::io::AsyncReadExt;
 
 #[tokio::test]
 async fn stream_allows_half_close_and_rejects_reuse() -> io::Result<()> {
-    let (HostEndpoint::Stream(mut host), bridge) = pair(HostChannel::Stream) else {
+    let (HostEndpoint::Stream(mut host), bridge) = pair(HostChannel::Stream, None) else {
         unreachable!()
     };
     let (mut helper, broker) = duplex(128);
@@ -35,7 +35,14 @@ async fn stream_allows_half_close_and_rejects_reuse() -> io::Result<()> {
 
 #[tokio::test]
 async fn datagrams_keep_boundaries_and_close_with_the_bridge() -> io::Result<()> {
-    let (HostEndpoint::Datagram(host), bridge) = pair(HostChannel::Datagram) else {
+    let (
+        HostEndpoint::Datagram {
+            channel: Some(host),
+            ..
+        },
+        bridge,
+    ) = pair(HostChannel::Datagram, None)
+    else {
         unreachable!()
     };
     let (mut helper, broker) = duplex(128);
@@ -64,7 +71,7 @@ async fn datagrams_keep_boundaries_and_close_with_the_bridge() -> io::Result<()>
 
 #[tokio::test]
 async fn dropped_datagrams_still_consume_the_session_budget() -> io::Result<()> {
-    let (_host, bridge) = pair(HostChannel::Datagram);
+    let (_host, bridge) = pair(HostChannel::Datagram, None);
     let (mut helper, broker) = duplex(128);
     let limits = NetworkLimits {
         frames_per_second: u32::try_from(QUEUE + 1).map_err(io::Error::other)?,

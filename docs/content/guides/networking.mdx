@@ -69,7 +69,7 @@ pub fn connect(
 
 ## Host channels
 
-Use `SandboxPolicy::Host` when the application should communicate only with its host. The helper binds IPv4 loopback sockets inside the session. The host opens no listening socket and supplies no remote address. `network_state()` reports `Offline` while these channels are active.
+Use `SandboxPolicy::Host` when the application should communicate only with its host. The helper binds IPv4 loopback sockets inside the session. With only `Stream` and `Datagram` channels, `network_state()` reports `Offline`.
 
 Each [`HostChannel`](/api/networking/#hostchannel) uses one [slot](/api/networking/#max_slots) and one entry in the endpoints file. With `channels: &[HostChannel::Stream, HostChannel::Datagram]`, the client connects to entry 0 over TCP and sends UDP packets to entry 1. Take each host handle once, using the same index.
 
@@ -77,6 +77,16 @@ Each [`HostChannel`](/api/networking/#hostchannel) uses one [slot](/api/networki
 - `session.host_datagram(1)?` returns a [`HostDatagram`](/api/networking/#hostdatagram). The first client packet selects the peer for the session. Each `recv().await` returns one packet, including empty packets. Each `send(bytes).await` queues one reply of up to 65,507 bytes. Both queues hold 16 packets. A full outbound queue makes senders wait. A full inbound queue drops new packets.
 
 The session owns all channels. On shutdown, pending reads finish once buffered data drains. Apply a deadline to application exchanges. All channels share the [session rate limits](/guides/limits/#network). Treat each message as untrusted input. Any code running in the client can use its channels.
+
+## Protected host UDP
+
+Use [`HostChannel::DatagramWithPeer`](/api/networking/#hostchannel) when the host handles the remote protocol. Set `target` to a numeric socket address and choose a [scope](#route-scope) before launch.
+
+Take both handles once at the same channel index. `session.host_datagram(index)?` talks to the client. `session.host_udp(index)?` returns a [`ProtectedUdp`](/api/networking/#protectedudp) connected to the fixed destination. The host decides which messages cross between them. Honeycomb never forwards packets automatically.
+
+`send(packet).await` sends one datagram. `recv(&mut buffer).await` returns its length, including zero for an empty packet. An undersized buffer discards the packet and returns `InvalidInput`. One read and one write can run concurrently.
+
+The socket is bound to the selected source address and interface. The broker checks routes on network changes and at regular intervals. If it detects loss of the pinned route, it revokes all peers and stops the session with `ExitReason::RouteLost`. Stopping the session also closes retained handles and wakes pending operations.
 
 ## Route scope
 
@@ -100,6 +110,6 @@ TCP and CONNECT cannot share a target. CONNECT checks the exact ASCII `host:port
 
 ## Connectivity loss
 
-[`Paused`](/api/networking/#networkstate) suspends forwarding until all original routes are available. An established stream may time out during the pause. Reconnect to the same local listener if the session survives.
+For `Restricted` sessions, [`Paused`](/api/networking/#networkstate) suspends forwarding until all original routes are available. An established stream may time out during the pause. Reconnect to the same local listener if the session survives.
 
 `Online` means the broker permits forwarding. The remote service may still be unreachable.

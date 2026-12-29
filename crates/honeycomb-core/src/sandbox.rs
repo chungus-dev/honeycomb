@@ -42,7 +42,7 @@ pub enum SandboxPolicy<'a> {
         /// Total logical bytes copied during preparation. Runtime writes are separate.
         max_bytes: u64,
     },
-    /// Expose only session-bound channels to the host. No remote routes.
+    /// Expose session-bound channels to the client. Only the host can use a remote peer.
     Host {
         /// Relative path of the executable in the build area.
         executable: &'a Path,

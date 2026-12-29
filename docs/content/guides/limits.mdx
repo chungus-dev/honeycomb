@@ -23,4 +23,6 @@ The monitor sums logical file sizes in `data` and the AppContainer profile. Writ
 | `frames_per_second`                             | 16,384             | 1       |
 | `bytes_per_second`                              | 64 MiB             | 64 KiB  |
 
+A [protected UDP peer](/guides/networking/#protected-host-udp) shares this budget. Receiving a client packet over IPC and forwarding it unchanged to the peer counts as two frames and twice the payload size.
+
 In `Host` and `Restricted` sessions, exceeding a rate stops the client with `ExitReason::NetworkLimit`. The HTTPS download worker waits for credit.

@@ -18,12 +18,12 @@ const pages = [
   [
     "Session",
     "Activity",
-    "WindowsSession SandboxSession SessionControl SessionPaths ExitReason",
+    "WindowsSession SandboxSession SessionControl SessionPaths ExitReason OutputRule OutputPolicy OutputReport",
   ],
   [
     "Networking",
     "Network",
-    "Route RouteScope Protocol HostChannel HostDatagram NetworkState NetworkLimits MAX_SLOTS ENDPOINTS_FILE",
+    "Route RouteScope Protocol HostChannel HostDatagram ProtectedUdp NetworkState NetworkLimits MAX_SLOTS ENDPOINTS_FILE",
   ],
   [
     "Desktop",
@@ -84,7 +84,11 @@ function table(def, index) {
       const param = index[child];
       if (param.docs) notes.push("`" + param.name + "` — " + param.docs);
     }
-    rows.push("| `" + field.name + "` | " + notes.join("<br />") + " |");
+    const cell = notes
+      .join("<br />")
+      .replace(/\s*\n\s*/g, " ")
+      .replaceAll("|", "\\|");
+    rows.push("| `" + field.name + "` | " + cell + " |");
   }
   return rows.join("\n");
 }

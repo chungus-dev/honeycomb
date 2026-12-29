@@ -97,7 +97,7 @@ fn interrupted(error: &io::Error) -> bool {
     )
 }
 
-fn unavailable(error: &io::Error) -> bool {
+pub(super) fn unavailable(error: &io::Error) -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Networking::WinSock::{

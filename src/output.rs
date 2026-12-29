@@ -1,10 +1,20 @@
+mod policy;
+mod stream;
+
+#[cfg(windows)]
+mod export;
+#[cfg(windows)]
+pub use export::OutputReport;
+pub use policy::{OutputPolicy, OutputRule};
+pub(crate) use stream::Deadline;
+
 use std::io::{self, Read};
 use std::path::Path;
 
 pub(crate) fn collect<R: Read>(
     names: &[&Path],
     mut remaining: usize,
-    open: impl Fn(&Path) -> io::Result<(R, u64)>,
+    mut open: impl FnMut(&Path) -> io::Result<(R, u64)>,
 ) -> io::Result<Vec<Vec<u8>>> {
     let mut files = Vec::with_capacity(names.len());
     for name in names {

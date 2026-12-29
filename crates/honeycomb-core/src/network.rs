@@ -3,13 +3,21 @@ use std::net::SocketAddr;
 /// Relative to the build directory. One UTF-8 loopback address per route or host channel, in policy order.
 pub const ENDPOINTS_FILE: &str = ".honeycomb/endpoints";
 
-/// A session-local listener with no remote network destination.
+/// A session-local listener. Only the host can use a configured remote peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostChannel {
     /// One TCP connection for the lifetime of this listener.
     Stream,
     /// One UDP sender, selected by its first datagram.
     Datagram,
+    /// A local datagram channel and a separate, host-only UDP socket.
+    /// No packets are forwarded automatically. Loss of the route ends the session.
+    DatagramWithPeer {
+        /// Fixed destination for the host socket.
+        target: SocketAddr,
+        /// Permitted address class, selected independently of DNS.
+        scope: RouteScope,
+    },
 }
 
 /// How the local listener forwards traffic to its destination.

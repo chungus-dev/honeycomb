@@ -1,7 +1,7 @@
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use honeycomb_core::{Protocol, Route, RouteScope};
+use honeycomb_core::{HostChannel, Protocol, Route, RouteScope};
 
 /// Maximum combined slot count across all routes in a session.
 pub const MAX_SLOTS: usize = 16;
@@ -26,6 +26,24 @@ pub(super) fn validate(routes: &[Route]) -> io::Result<()> {
         available -= route.slots;
     }
     Ok(())
+}
+
+pub(super) fn host_peers(channels: &[HostChannel]) -> io::Result<Vec<Route>> {
+    let mut peers = Vec::new();
+    for &channel in channels {
+        if let HostChannel::DatagramWithPeer { target, scope } = channel {
+            peers.push(Route {
+                target,
+                scope,
+                protocol: Protocol::Udp,
+                slots: 1,
+            });
+        }
+    }
+    if !peers.is_empty() {
+        validate(&peers)?;
+    }
+    Ok(peers)
 }
 
 fn valid(target: SocketAddr, mode: &Protocol, scope: RouteScope) -> bool {

@@ -23,6 +23,46 @@ Each [`StagedFile`](/api/sandbox/#stagedfile) maps an absolute local source to a
 
 ## Collecting output
 
-[`finish_with_files`](/api/session/#windowssessionfinish_with_files) takes paths relative to `Data`. It returns bytes in request order. The size limit applies to the sum of all requested files. A missing, unsafe or oversized file fails the whole request.
+[`finish_with_files`](/api/session/#windowssessionfinish_with_files) takes paths relative to `Data`. Use the exact long names, including case. It returns bytes in request order. The size limit applies to the sum of all requested files. A missing, unsafe or oversized file fails the whole request.
 
 See [Quickstart](/quickstart/) for a settings migration.
+
+## Streaming output
+
+Use [`finish_with_outputs`](/api/session/#windowssessionfinish_with_outputs) for large files or names chosen by the client. The callback receives the relative path, logical size and a reader for one file at a time.
+
+```rust
+use std::io::{self, Read};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use honeycomb::{OutputPolicy, OutputReport, OutputRule, WindowsSession};
+
+pub fn collect(
+    session: WindowsSession,
+    cancel: &AtomicBool,
+    store: impl FnMut(&Path, u64, &mut dyn Read) -> io::Result<()>,
+) -> OutputReport {
+    let rules = [
+        OutputRule::directory("captures", &["png"]),
+        OutputRule::file("logs/crash.log").on_failure(),
+    ];
+    let policy = OutputPolicy {
+        rules: &rules,
+        max_files: 32,
+        max_file_bytes: 16 << 20,
+        max_total_bytes: 64 << 20,
+        max_depth: 0,
+    };
+    session.finish_with_outputs(&policy, Duration::from_secs(30), cancel, store)
+}
+```
+
+This collects PNG files directly under `captures` and the crash log on success. If the client exits on its own with a nonzero code, only the log qualifies. A forced stop blocks all output.
+
+Rule paths are relative to `Data`, case-sensitive and disjoint. Extensions ignore ASCII case. Honeycomb rejects reparse points, hard-linked files and alternate data streams. [`OutputReport::missing`](/api/session/#outputreport) lists the indices of absent rule roots.
+
+Read each file to completion. Treat names and bytes as untrusted. Choose your own temporary destinations and publish them after checking `report.export` and `report.cleanup`. A later error cannot undo earlier writes. The report retains the exit reason, process status and counts of completed files and bytes.
+
+The timeout covers waiting and streaming. Cancellation is checked between waits, directory entries and reads. Bound any blocking work inside the callback separately.

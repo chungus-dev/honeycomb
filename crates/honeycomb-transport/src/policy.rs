@@ -8,7 +8,7 @@ use tokio::net::windows::named_pipe::NamedPipeServer;
 use tokio::time::timeout;
 
 use super::{
-    NetworkLimits,
+    NetworkLimits, UdpControl,
     bootstrap::Layout,
     budget::Budget,
     connect, datagram,
@@ -20,19 +20,16 @@ use super::{
 
 pub struct Policy {
     layout: Layout,
-    destinations: Destinations,
+    hosts: Option<Vec<HostChannel>>,
+    udp: Option<UdpControl>,
+    routes: Vec<(Route, Egress)>,
     network: Network,
-}
-
-enum Destinations {
-    Remote(Vec<(Route, Egress)>),
-    Host(Vec<HostChannel>),
 }
 
 enum Channel {
     Stream(SocketAddr, Egress, Option<String>),
     Udp(SocketAddr, UdpSocket),
-    Host(Bridge),
+    Host(Bridge, Option<UdpControl>),
 }
 
 pub struct Slot {
@@ -51,7 +48,17 @@ impl Slot {
             Channel::Udp(target, socket) => {
                 return datagram::relay(pipe, socket, Some((target, &network))).await;
             }
-            Channel::Host(bridge) => return bridge.serve(pipe, &network).await,
+            Channel::Host(bridge, peer) => {
+                let local = bridge.serve(pipe, &network);
+                let Some(peer) = peer else {
+                    return local.await;
+                };
+                return tokio::select! {
+                    biased;
+                    error = peer.failed() => Err(error),
+                    result = local => result,
+                };
+            }
             Channel::Stream(target, path, authority) => (target, path, authority),
         };
         let mut request = vec![0; connect::MAX];
@@ -119,12 +126,9 @@ impl Policy {
         Ok(Self {
             layout: Layout::routes(routes)?,
             network: Network::with_budget(Budget::new(limits, pace)),
-            destinations: Destinations::Remote(
-                routes
-                    .iter()
-                    .map(|r| Ok((r.clone(), Egress::resolve(r.target.ip(), r.scope)?)))
-                    .collect::<io::Result<_>>()?,
-            ),
+            hosts: None,
+            udp: None,
+            routes: resolve(routes)?,
         })
     }
 
@@ -132,9 +136,13 @@ impl Policy {
     /// Rejects invalid limits or channel counts.
     pub fn host(channels: &[HostChannel], limits: NetworkLimits) -> io::Result<Self> {
         limits.validate()?;
+        let layout = Layout::host(channels)?;
+        let peers = super::rules::host_peers(channels)?;
         Ok(Self {
-            layout: Layout::host(channels)?,
-            destinations: Destinations::Host(channels.to_vec()),
+            layout,
+            hosts: Some(channels.to_vec()),
+            routes: resolve(&peers)?,
+            udp: (!peers.is_empty()).then(|| UdpControl::new(peers.len())),
             network: Network::with_budget(Budget::new(limits, false)),
         })
     }
@@ -142,23 +150,27 @@ impl Policy {
     /// # Errors
     /// Fails if a destination changes interface, source address or gateway.
     pub fn check_routes(&self) -> io::Result<()> {
-        self.route_checks().collect()
+        let result: io::Result<()> = self.route_checks().collect();
+        if let (Err(error), Some(control)) = (&result, &self.udp) {
+            control.fail_route(error);
+        }
+        result
     }
 
-    /// Pause forwarding until all original routes are available again.
+    /// Pause remote forwarding on connectivity loss. A protected host peer
+    /// instead requires the original route throughout the session.
     ///
     /// # Errors
     /// Fails if a route check reports an error other than lost connectivity.
     pub fn refresh_routes(&self) -> io::Result<()> {
+        if self.udp.is_some() {
+            return self.check_routes();
+        }
         self.network.refresh(self.route_checks())
     }
 
     fn route_checks(&self) -> impl Iterator<Item = io::Result<()>> {
-        let paths: &[_] = match &self.destinations {
-            Destinations::Host(_) => &[],
-            Destinations::Remote(paths) => paths,
-        };
-        paths
+        self.routes
             .iter()
             .map(|(route, path)| path.verify(route.target.ip()))
     }
@@ -168,10 +180,15 @@ impl Policy {
         &self.layout
     }
 
+    #[must_use]
+    pub fn udp_control(&self) -> Option<UdpControl> {
+        self.udp.clone()
+    }
+
     /// True while the broker permits forwarding. This is not a reachability probe.
     #[must_use]
     pub fn connectivity(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
-        matches!(self.destinations, Destinations::Remote(_)).then(|| self.network.subscribe())
+        (!self.routes.is_empty()).then(|| self.network.subscribe())
     }
 
     /// Prepare all UDP sockets before allowing the client to run.
@@ -188,29 +205,58 @@ impl Policy {
                 network: self.network.clone(),
             });
         };
-        match &self.destinations {
-            Destinations::Host(hosts) => {
-                for &kind in hosts {
-                    let (endpoint, bridge) = host::pair(kind);
-                    endpoints.push(endpoint);
-                    push(Channel::Host(bridge));
-                }
+        if let Some(hosts) = &self.hosts {
+            let mut peers = self.routes.iter().enumerate();
+            for &kind in hosts {
+                let peer = if let HostChannel::DatagramWithPeer { target, .. } = kind {
+                    let (index, (_, path)) = peers
+                        .next()
+                        .filter(|(_, (route, _))| route.target == target)
+                        .ok_or(io::ErrorKind::InvalidInput)?;
+                    let control = self.udp.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
+                    Some(control.register(
+                        index,
+                        path.udp(target).await?,
+                        target,
+                        self.network.budget.clone(),
+                    )?)
+                } else {
+                    None
+                };
+                let control = peer.as_ref().and_then(|_| self.udp_control());
+                let (endpoint, bridge) = host::pair(kind, peer);
+                endpoints.push(endpoint);
+                push(Channel::Host(bridge, control));
             }
-            Destinations::Remote(paths) => {
-                for (route, path) in paths {
-                    let target = route.target;
-                    for _ in 0..route.slots {
-                        push(match &route.protocol {
-                            Protocol::Tcp => Channel::Stream(target, *path, None),
-                            Protocol::Connect(name) => {
-                                Channel::Stream(target, *path, Some(name.clone()))
-                            }
-                            Protocol::Udp => Channel::Udp(target, path.udp(target).await?),
-                        });
-                    }
+        } else {
+            for (route, path) in &self.routes {
+                let target = route.target;
+                for _ in 0..route.slots {
+                    push(match &route.protocol {
+                        Protocol::Tcp => Channel::Stream(target, *path, None),
+                        Protocol::Connect(name) => {
+                            Channel::Stream(target, *path, Some(name.clone()))
+                        }
+                        Protocol::Udp => Channel::Udp(target, path.udp(target).await?),
+                    });
                 }
             }
         }
         Ok((slots, endpoints))
+    }
+}
+
+fn resolve(routes: &[Route]) -> io::Result<Vec<(Route, Egress)>> {
+    routes
+        .iter()
+        .map(|r| Ok((r.clone(), Egress::resolve(r.target.ip(), r.scope)?)))
+        .collect()
+}
+
+impl Drop for Policy {
+    fn drop(&mut self) {
+        if let Some(control) = &self.udp {
+            control.revoke();
+        }
     }
 }

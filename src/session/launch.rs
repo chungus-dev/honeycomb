@@ -192,7 +192,7 @@ impl SuspendedClient {
             self.session.paths().writable_session,
             &self.sid,
             self.disk,
-            self.session.signals.reason.clone(),
+            self.session.signals.clone(),
         )
         .map_err(|error| {
             drop(self.transport.take());

@@ -139,3 +139,23 @@ fn connect_requires_the_exact_authority() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn host_peers_use_the_same_route_validation() -> io::Result<()> {
+    let target: SocketAddr = "[::1]:4000".parse().map_err(io::Error::other)?;
+    let peer = |scope| HostChannel::DatagramWithPeer { target, scope };
+    let local = peer(RouteScope::Loopback);
+    assert_eq!(
+        host_peers(&[HostChannel::Stream, local, HostChannel::Datagram])?,
+        [Route {
+            target,
+            protocol: Protocol::Udp,
+            scope: RouteScope::Loopback,
+            slots: 1,
+        }]
+    );
+    assert!(host_peers(&[local, local]).is_err());
+    assert!(host_peers(&[peer(RouteScope::Public)]).is_err());
+    assert!(host_peers(&[peer(RouteScope::Private)]).is_err());
+    Ok(())
+}

@@ -7,11 +7,24 @@ use honeycomb_core::{FileArea, HostChannel, Launch, SandboxPolicy, SandboxSessio
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 
+mod protected;
+
 use super::network::expect_blocked;
 use super::restricted::{connect, endpoints};
 use crate::{NetworkState, WindowsSandbox, WindowsSession, fixtures, process};
 
 fn start(sandbox: &WindowsSandbox) -> io::Result<WindowsSession> {
+    with_channels(
+        sandbox,
+        &[
+            HostChannel::Stream,
+            HostChannel::Datagram,
+            HostChannel::Stream,
+        ],
+    )
+}
+
+fn with_channels(sandbox: &WindowsSandbox, channels: &[HostChannel]) -> io::Result<WindowsSession> {
     let image = std::env::current_exe()?;
     let executable = Path::new(process::probe::IMAGE);
     let helper = fixtures::helper()?;
@@ -30,11 +43,7 @@ fn start(sandbox: &WindowsSandbox) -> io::Result<WindowsSession> {
                 files: &[file],
                 max_bytes: image.metadata()?.len() + helper.metadata()?.len(),
                 helper: &helper,
-                channels: &[
-                    HostChannel::Stream,
-                    HostChannel::Datagram,
-                    HostChannel::Stream,
-                ],
+                channels,
             },
         )
         .map_err(io::Error::other)

@@ -138,3 +138,31 @@ fn staging_copies_only_the_default_stream_and_requires_a_stable_source() -> io::
     fs::remove_file(source)?;
     fs::remove_dir(base)
 }
+
+#[test]
+fn export_rejects_junctions_extra_links_and_named_streams() -> io::Result<()> {
+    let root = crate::fixtures::new_home()?;
+    fs::create_dir(&root)?;
+    let target = root.join("target");
+    fs::create_dir(&target)?;
+    let file = target.join("entry");
+    fs::write(&file, b"visible")?;
+    fs::hard_link(&file, root.join("alias"))?;
+    junction(&root)?;
+    let mut walk = walk::Walk::new(&root)?;
+    let mut open =
+        |relative: &str| walk.visit(Path::new(relative), None, || Ok(()), |_, _, _| Ok(()));
+    assert!(open("alias").is_err());
+    fs::remove_file(root.join("alias"))?;
+    assert!(open("target/entry")?);
+    assert!(!open("target/ENTRY")?);
+    assert!(open("redirect/entry").is_err());
+    fs::write(target.join("entry:extra"), b"hidden")?;
+    assert!(open("target/entry").is_err());
+    fs::remove_file(&file)?;
+    fs::write(&file, b"visible")?;
+    fs::write(root.join("target:extra"), b"hidden")?;
+    assert!(open("target/entry").is_err());
+    drop(walk);
+    fs::remove_dir_all(&root)
+}

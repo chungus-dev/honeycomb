@@ -11,7 +11,7 @@ default-members = [".", "crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "0BSD"
 publish = false
@@ -50,6 +50,9 @@ windows-sys = { workspace = true, features = [
     "Wdk_Storage_FileSystem",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
     "Win32_NetworkManagement_WindowsFirewall",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
@@ -70,7 +73,6 @@ windows-sys = { workspace = true, features = [
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { workspace = true, features = [
-    "Win32_Networking_WinSock",
     "Win32_System_DataExchange",
     "Win32_System_Ole",
     "Win32_System_Registry",

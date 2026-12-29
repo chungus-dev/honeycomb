@@ -5,7 +5,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream, duplex};
 use tokio::sync::{Mutex, mpsc};
 use tokio::time::timeout;
 
-use super::{datagram::MAX_V4, network::Network, wire};
+use super::{ProtectedUdp, datagram::MAX_V4, network::Network, wire};
 
 const STREAM_BUFFER: usize = 32 * 1024;
 const QUEUE: usize = 16;
@@ -50,7 +50,10 @@ impl HostDatagram {
 
 pub enum HostEndpoint {
     Stream(DuplexStream),
-    Datagram(HostDatagram),
+    Datagram {
+        channel: Option<HostDatagram>,
+        peer: Option<ProtectedUdp>,
+    },
 }
 
 pub(super) enum Bridge {
@@ -61,13 +64,13 @@ pub(super) enum Bridge {
     },
 }
 
-pub(super) fn pair(kind: HostChannel) -> (HostEndpoint, Bridge) {
+pub(super) fn pair(kind: HostChannel, peer: Option<ProtectedUdp>) -> (HostEndpoint, Bridge) {
     match kind {
         HostChannel::Stream => {
             let (host, peer) = duplex(STREAM_BUFFER);
             (HostEndpoint::Stream(host), Bridge::Stream(peer))
         }
-        HostChannel::Datagram => {
+        HostChannel::Datagram | HostChannel::DatagramWithPeer { .. } => {
             let (incoming, rx) = mpsc::channel(QUEUE);
             let (tx, outgoing) = mpsc::channel(QUEUE);
             let host = HostDatagram {
@@ -75,7 +78,10 @@ pub(super) fn pair(kind: HostChannel) -> (HostEndpoint, Bridge) {
                 outgoing: tx,
             };
             (
-                HostEndpoint::Datagram(host),
+                HostEndpoint::Datagram {
+                    channel: Some(host),
+                    peer,
+                },
                 Bridge::Datagram { incoming, outgoing },
             )
         }
