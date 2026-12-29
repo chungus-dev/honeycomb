@@ -8,6 +8,7 @@ mod datagram;
 mod host;
 mod listener;
 mod network;
+mod protected_udp;
 mod rules;
 mod wire;
 
@@ -24,6 +25,7 @@ pub use host::{HostDatagram, HostEndpoint};
 pub use listener::tcp;
 #[cfg(windows)]
 pub use policy::{Policy, Slot};
+pub use protected_udp::{ProtectedUdp, UdpControl};
 pub use rules::MAX_SLOTS;
 
 /// Reject a helper with an incompatible bootstrap format before resuming the client.

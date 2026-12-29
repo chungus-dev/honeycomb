@@ -4,22 +4,27 @@ mod control;
 mod launch;
 
 pub use config::WindowsSandbox;
+pub(crate) use control::Signals;
 pub use control::{ExitReason, NetworkState, SessionControl};
 pub(crate) use launch::SuspendedClient;
 
-use std::io;
+use std::io::{self, Read};
 use std::net::SocketAddr;
 use std::os::windows::io::OwnedHandle;
 use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use honeycomb_core::{SandboxSession, SessionPaths};
-use honeycomb_transport::{HostDatagram, HostEndpoint};
+use honeycomb_transport::{HostDatagram, HostEndpoint, ProtectedUdp};
 use tokio::io::DuplexStream;
 
-use crate::{PresentationOptions, PresentationResult, disk, files::Files, process};
+use crate::{
+    OutputPolicy, OutputReport, PresentationOptions, PresentationResult, disk, files::Files,
+    process,
+};
 
 #[cfg(test)]
 #[path = "../tests/unit/session/mod.rs"]
@@ -28,7 +33,7 @@ mod tests;
 /// Owns the client, its helpers and the temporary workspace.
 #[must_use]
 pub struct WindowsSession {
-    signals: Arc<control::Signals>,
+    signals: Arc<Signals>,
     process: OwnedHandle,
     job: Option<OwnedHandle>,
     broker: Option<broker::Broker>,
@@ -100,6 +105,7 @@ impl WindowsSession {
     }
 
     fn release_jobs(&mut self) -> io::Result<()> {
+        self.signals.revoke_udp();
         drop(self.job.take());
         self.broker.take().map_or(Ok(()), broker::Broker::stop)
     }
@@ -115,7 +121,8 @@ impl WindowsSession {
     }
 
     /// Wait for a clean exit and collect untrusted bytes from named files in data.
-    /// The limit covers all files together. Results follow request order.
+    /// Use the exact long names, including case. Results follow request order.
+    /// The byte limit covers all requested files together.
     /// Call before `try_wait` cleans the session. Timeout stops the client.
     ///
     /// # Errors
@@ -132,12 +139,82 @@ impl WindowsSession {
             crate::local_path::destination(name)?;
         }
         self.finish_output(timeout_ms, |root| {
+            let mut walk = crate::files::walk::Walk::new(root)?;
             crate::output::collect(names, max_bytes, |name| {
-                let file = crate::files::path::source(&root.join(name))?;
-                let size = file.metadata()?.len();
-                Ok((file, size))
+                let mut output = None;
+                walk.visit(
+                    name,
+                    None,
+                    || Ok(()),
+                    |_, file, size| {
+                        output = Some((file, size));
+                        Ok(())
+                    },
+                )?;
+                output.ok_or_else(|| io::ErrorKind::NotFound.into())
             })
         })
+    }
+
+    /// Consume the session and stream selected files after the client and helper exit.
+    /// The callback receives the relative path, logical size and a bounded reader.
+    /// Read each file completely before returning success. All contents are untrusted.
+    ///
+    /// The deadline covers waiting and export. Set the cancellation flag to stop
+    /// between reads. A blocking callback must implement its own timeout.
+    /// Check the report for the original exit, partial progress and cleanup errors.
+    pub fn finish_with_outputs(
+        mut self,
+        policy: &OutputPolicy<'_>,
+        timeout: Duration,
+        cancel: &AtomicBool,
+        consume: impl FnMut(&Path, u64, &mut dyn Read) -> io::Result<()>,
+    ) -> OutputReport {
+        let mut report = OutputReport::new();
+        report.export = (|| {
+            process::finite_timeout(timeout)?;
+            let deadline = crate::output::Deadline {
+                end: Instant::now() + timeout,
+                cancel,
+            };
+            policy.validate()?;
+            loop {
+                deadline.check()?;
+                let remaining = deadline.end.saturating_duration_since(Instant::now());
+                let wait = remaining.clamp(Duration::from_millis(1), Duration::from_millis(25));
+                if let Some(reason) = self.wait_for_exit(wait)? {
+                    report.reason = Some(reason);
+                    if let ExitReason::Exited(status) = reason {
+                        report.status = Some(status);
+                    }
+                    break;
+                }
+            }
+            self.prepare_output()?;
+            deadline.check()?;
+            report.collect(self.paths().writable_session, policy, &deadline, consume)
+        })();
+        report.cleanup = self.stop();
+        if report.status.is_none() {
+            match process::wait_status(&self.process, 0) {
+                Ok(Some(status)) => {
+                    report.status = Some(status);
+                    self.signals.finish(ExitReason::Exited(status));
+                }
+                Ok(None) => (),
+                Err(err) => report.cleanup = crate::cleanup::finish(report.cleanup, Err(err)),
+            }
+        }
+        report.reason = self.signals.reason.get().copied();
+        report
+    }
+
+    fn prepare_output(&mut self) -> io::Result<()> {
+        if self.monitor.is_none() {
+            return Err(io::Error::other("Session output is no longer available"));
+        }
+        self.release_jobs()?;
+        self.finish_monitor()
     }
 
     pub(crate) fn finish_output<T>(
@@ -152,15 +229,11 @@ impl WindowsSession {
     }
 
     fn wait_for_output(&mut self, timeout_ms: u32) -> io::Result<()> {
-        if self.monitor.is_none() {
-            return Err(io::Error::other("Session output is no longer available"));
-        }
         let reason = self
             .signals
             .wait(&self.process, timeout_ms)?
             .ok_or(io::ErrorKind::TimedOut)?;
-        self.finish_monitor()?;
-        self.release_jobs()?;
+        self.prepare_output()?;
         let message = match reason {
             ExitReason::Exited(status) if status.success() => return Ok(()),
             ExitReason::Exited(status) => format!("Session failed with {status}"),
@@ -250,13 +323,25 @@ impl WindowsSession {
     /// # Errors
     /// Fails for a stopped session, invalid index, wrong kind or previously taken channel.
     pub fn host_datagram(&mut self, index: usize) -> io::Result<HostDatagram> {
-        let slot = self.host_endpoint(index)?;
-        let Some(HostEndpoint::Datagram(datagram)) =
-            slot.take_if(|endpoint| matches!(endpoint, HostEndpoint::Datagram(_)))
-        else {
+        let Some(HostEndpoint::Datagram { channel, .. }) = self.host_endpoint(index)? else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
-        Ok(datagram)
+        channel
+            .take()
+            .ok_or_else(|| io::ErrorKind::InvalidInput.into())
+    }
+
+    /// Take the protected socket paired with a host datagram channel.
+    /// Packets are never forwarded between the two handles automatically.
+    ///
+    /// # Errors
+    /// Fails for a stopped session, invalid index, missing peer or previously taken socket.
+    pub fn host_udp(&mut self, index: usize) -> io::Result<ProtectedUdp> {
+        let Some(HostEndpoint::Datagram { peer, .. }) = self.host_endpoint(index)? else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        peer.take()
+            .ok_or_else(|| io::ErrorKind::InvalidInput.into())
     }
 }
 
@@ -275,7 +360,7 @@ impl SandboxSession for WindowsSession {
 
     fn stop(&mut self) -> io::Result<()> {
         if matches!(process::exited(&self.process, 0), Ok(false)) {
-            self.signals.reason.get_or_init(|| ExitReason::Stopped);
+            self.signals.finish(ExitReason::Stopped);
         }
         let stopped = self.release_jobs();
         let exited = process::exited(&self.process, process::STOP_TIMEOUT_MS);

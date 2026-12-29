@@ -5,17 +5,16 @@ use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::thread;
 
 use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetDiskFreeSpaceExW};
 use windows_sys::Win32::System::Threading::TerminateProcess;
 
-use crate::{ExitReason, check, cleanup, files::path, process, profile};
+use crate::{ExitReason, check, cleanup, files::path, local_path::MAX_DEPTH, process, profile};
 
 const INTERVAL_MS: u32 = 500;
-const MAX_DEPTH: usize = 64;
-const MAX_ENTRIES: usize = 100_000;
+pub(crate) const MAX_ENTRIES: usize = 100_000;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Limits {
@@ -96,7 +95,7 @@ impl Monitor {
         data: &Path,
         sid: &profile::ProfileSid,
         limits: Limits,
-        reason: Arc<OnceLock<ExitReason>>,
+        signals: Arc<crate::session::Signals>,
     ) -> io::Result<Self> {
         let roots = [data.to_owned(), profile::folder(sid)?];
         inspect(&roots, limits)?;
@@ -112,7 +111,7 @@ impl Monitor {
                         Err(error) => {
                             // Do not duplicate the job handles held by the network watchdog.
                             if !process::exited(&process, 0).unwrap_or(false) {
-                                reason.get_or_init(|| match error.kind() {
+                                signals.finish(match error.kind() {
                                     io::ErrorKind::StorageFull | io::ErrorKind::FileTooLarge => {
                                         ExitReason::DiskLimit
                                     }

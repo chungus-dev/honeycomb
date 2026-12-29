@@ -1,3 +1,4 @@
+use honeycomb_transport::UdpControl;
 use std::io;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::process::ExitStatus;
@@ -32,6 +33,8 @@ pub enum ExitReason {
     DiskLimit,
     /// The client exceeded a network rate limit.
     NetworkLimit,
+    /// A protected UDP route disappeared or changed.
+    RouteLost,
     /// The broker lost its connection to the transport helper.
     TransportLost,
     /// A runtime policy check failed.
@@ -41,15 +44,38 @@ pub enum ExitReason {
 }
 
 #[derive(Default)]
-pub(super) struct Signals {
-    pub(super) reason: Arc<OnceLock<ExitReason>>,
+pub(crate) struct Signals {
+    pub(super) reason: OnceLock<ExitReason>,
+    pub(super) udp: OnceLock<UdpControl>,
     pub(super) online: OnceLock<watch::Receiver<bool>>,
     pub(super) presentation: Presentation,
 }
 
 impl Signals {
+    pub(crate) fn finish(&self, reason: ExitReason) -> ExitReason {
+        self.revoke_udp();
+        *self.reason.get_or_init(|| {
+            // A host operation can fail before the broker observes the closed socket.
+            self.udp
+                .get()
+                .and_then(UdpControl::failure)
+                .as_ref()
+                .map_or(reason, super::broker::failure)
+        })
+    }
+
+    pub(super) fn revoke_udp(&self) {
+        if let Some(udp) = self.udp.get() {
+            udp.revoke();
+        }
+    }
+
     pub(super) fn network(&self, process: &OwnedHandle) -> io::Result<NetworkState> {
         if process::exited(process, 0)? {
+            self.revoke_udp();
+            return Ok(NetworkState::Stopped);
+        }
+        if self.udp.get().is_some_and(|udp| !udp.is_open()) {
             return Ok(NetworkState::Stopped);
         }
         let Some(online) = self.online.get() else {
@@ -70,7 +96,7 @@ impl Signals {
         timeout_ms: u32,
     ) -> io::Result<Option<ExitReason>> {
         Ok(process::wait_status(process, timeout_ms)?
-            .map(|status| *self.reason.get_or_init(|| ExitReason::Exited(status))))
+            .map(|status| self.finish(ExitReason::Exited(status))))
     }
 }
 
@@ -111,10 +137,10 @@ impl SessionControl {
     /// # Errors
     /// Fails if Windows cannot query or stop the process.
     pub fn request_stop(&self) -> io::Result<()> {
-        if process::exited(self.process.as_ref(), 0)? {
+        if self.exit_reason()?.is_some() {
             return Ok(());
         }
-        self.signals.reason.get_or_init(|| ExitReason::Stopped);
+        self.signals.finish(ExitReason::Stopped);
         // SAFETY: The handle targets only this session's single client.
         let result = check(unsafe { TerminateProcess(self.process.as_raw_handle(), 1) });
         if result.is_err() && process::exited(self.process.as_ref(), 0)? {

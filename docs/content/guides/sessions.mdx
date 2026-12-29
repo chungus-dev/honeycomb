@@ -15,14 +15,15 @@ After launch, `session.control()?` gives another thread a handle to the running 
 
 ## Exit and cleanup
 
-| Operation                | Waits                      | Workspace                                                                      |
-| ------------------------ | -------------------------- | ------------------------------------------------------------------------------ |
-| `exit_reason()`          | No                         | Retained                                                                       |
-| `wait_for_exit(timeout)` | Until exit or timeout      | Retained                                                                       |
-| `try_wait()`             | No                         | Removed on `Some(status)`                                                      |
-| `finish_with_files(...)` | Until exit or timeout      | Removed after [output collection](/guides/files/#collecting-output) or failure |
-| `stop()`                 | Until termination or error | Removed on success                                                             |
+| Operation                  | Waits                            | Workspace                                                                      |
+| -------------------------- | -------------------------------- | ------------------------------------------------------------------------------ |
+| `exit_reason()`            | No                               | Retained                                                                       |
+| `wait_for_exit(timeout)`   | Until exit or timeout            | Retained                                                                       |
+| `try_wait()`               | No                               | Removed on `Some(status)`                                                      |
+| `finish_with_files(...)`   | Until exit or timeout            | Removed after [output collection](/guides/files/#collecting-output) or failure |
+| `finish_with_outputs(...)` | Until exit and export or timeout | Removed after [streaming](/guides/files/#streaming-output) or failure          |
+| `stop()`                   | Until termination or error       | Removed on success                                                             |
 
-A timeout in `wait_for_exit` leaves the client running. A timeout in `finish_with_files` stops it.
+A timeout in `wait_for_exit` leaves the client running. Both output methods stop it on timeout.
 
 Only [`ExitReason::Exited`](/api/session/#exitreason) carries a native process status. For a failed session, inspect the reason before deciding whether to retry. Call `stop` explicitly to receive cleanup errors.

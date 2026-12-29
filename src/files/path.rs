@@ -10,7 +10,7 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_SYNCHRONOUS_IO_NONALERT, NtOpenFile,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_DELETE_PENDING, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError,
+    ERROR_DELETE_PENDING, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError,
     STATUS_DELETE_PENDING, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -82,6 +82,44 @@ pub(super) fn require_single_link(file: &File) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn output_root(path: &Path) -> io::Result<File> {
+    open(
+        path,
+        FILE_DIRECTORY_FILE,
+        FILE_GENERIC_READ | FILE_TRAVERSE,
+        FILE_SHARE_READ,
+    )
+}
+
+pub(super) fn output_cursor(root: &File) -> io::Result<File> {
+    // NtQueryDirectoryFile retains its first search pattern on the file object.
+    open_at(
+        root,
+        "",
+        FILE_DIRECTORY_FILE,
+        FILE_GENERIC_READ | FILE_TRAVERSE,
+        FILE_SHARE_READ,
+        0,
+    )
+}
+
+pub(super) fn output_child(parent: &File, name: &str, directory: bool) -> io::Result<File> {
+    if name.contains(['/', '\\']) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    crate::local_path::destination(Path::new(name))?;
+    let (kind, access) = if directory {
+        (FILE_DIRECTORY_FILE, FILE_GENERIC_READ | FILE_TRAVERSE)
+    } else {
+        (FILE_NON_DIRECTORY_FILE, FILE_GENERIC_READ)
+    };
+    let file = open_at(parent, name, kind, access, FILE_SHARE_READ, 0)?;
+    if !directory {
+        require_single_link(&file)?;
+    }
+    Ok(file)
+}
+
 fn open(path: &Path, kind: u32, access: u32, sharing: u32) -> io::Result<File> {
     let path = crate::local_path::parse(path)?;
     let root = [
@@ -102,19 +140,40 @@ fn open(path: &Path, kind: u32, access: u32, sharing: u32) -> io::Result<File> {
         .access_mode(FILE_TRAVERSE | SYNCHRONIZE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(path.drive)?;
-    let mut name: Vec<_> = path.tail.replace('/', "\\").encode_utf16().collect();
-    let len =
-        u16::try_from(size_of_val(name.as_slice())).map_err(|_| io::ErrorKind::InvalidInput)?;
-    let relative = UNICODE_STRING {
+    open_at(
+        &volume,
+        &path.tail.replace('/', "\\"),
+        kind,
+        access,
+        sharing,
+        OBJ_CASE_INSENSITIVE,
+    )
+}
+
+pub(super) fn unicode(name: &mut [u16]) -> io::Result<UNICODE_STRING> {
+    let len = u16::try_from(size_of_val(name)).map_err(|_| io::ErrorKind::InvalidInput)?;
+    Ok(UNICODE_STRING {
         Length: len,
         MaximumLength: len,
         Buffer: name.as_mut_ptr(),
-    };
+    })
+}
+
+fn open_at(
+    parent: &File,
+    relative: &str,
+    kind: u32,
+    access: u32,
+    sharing: u32,
+    flags: u32,
+) -> io::Result<File> {
+    let mut name: Vec<_> = relative.encode_utf16().collect();
+    let relative = unicode(&mut name)?;
     let attributes = OBJECT_ATTRIBUTES {
         Length: win32_size(size_of::<OBJECT_ATTRIBUTES>())?,
-        RootDirectory: volume.as_raw_handle(),
+        RootDirectory: parent.as_raw_handle(),
         ObjectName: &raw const relative,
-        Attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+        Attributes: OBJ_DONT_REPARSE | flags,
         ..Default::default()
     };
     let mut handle = null_mut();
@@ -130,19 +189,9 @@ fn open(path: &Path, kind: u32, access: u32, sharing: u32) -> io::Result<File> {
             kind | FILE_SYNCHRONOUS_IO_NONALERT,
         )
     };
-    // The usual Win32 conversion conflates a pending unlink with an ACL denial.
-    if result == STATUS_DELETE_PENDING {
-        return Err(io::Error::from_raw_os_error(
-            ERROR_DELETE_PENDING.cast_signed(),
-        ));
-    }
-    if result < 0 {
-        // SAFETY: Convert the NTSTATUS returned by NtOpenFile.
-        let code = unsafe { RtlNtStatusToDosError(result) };
-        return Err(io::Error::from_raw_os_error(code.cast_signed()));
-    }
-    if result != 0 || handle.is_null() {
-        return Err(io::Error::other("Unexpected NtOpenFile result"));
+    check_status(result)?;
+    if handle.is_null() {
+        return Err(io::ErrorKind::InvalidData.into());
     }
     // SAFETY: NtOpenFile transferred a synchronous handle to a file or directory.
     let file = unsafe { File::from_raw_handle(handle) };
@@ -150,4 +199,22 @@ fn open(path: &Path, kind: u32, access: u32, sharing: u32) -> io::Result<File> {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(file)
+}
+
+pub(super) fn check_status(result: NTSTATUS) -> io::Result<()> {
+    // The usual Win32 conversion conflates a pending unlink with an ACL denial.
+    if result == STATUS_DELETE_PENDING {
+        return Err(io::Error::from_raw_os_error(
+            ERROR_DELETE_PENDING.cast_signed(),
+        ));
+    }
+    if result < 0 {
+        // SAFETY: Translate the NTSTATUS returned by the synchronous file operation.
+        let code = unsafe { RtlNtStatusToDosError(result) };
+        return Err(io::Error::from_raw_os_error(code.cast_signed()));
+    }
+    if result != 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
 }

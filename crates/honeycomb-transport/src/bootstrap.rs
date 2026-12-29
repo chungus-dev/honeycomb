@@ -81,7 +81,7 @@ impl Layout {
                     ip: Ipv4Addr::LOCALHOST.into(),
                     kind: match channel {
                         HostChannel::Stream => Kind::Tcp,
-                        HostChannel::Datagram => Kind::Udp,
+                        HostChannel::Datagram | HostChannel::DatagramWithPeer { .. } => Kind::Udp,
                     },
                     slots: 1,
                 })

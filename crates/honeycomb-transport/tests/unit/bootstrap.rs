@@ -122,3 +122,16 @@ async fn reply_binds_ports_to_the_expected_family_and_protocol() -> io::Result<(
     }
     Ok(())
 }
+
+#[test]
+fn host_peer_is_invisible_to_the_helper() -> io::Result<()> {
+    let peer = HostChannel::DatagramWithPeer {
+        target: "[fdab::1]:4000".parse().map_err(io::Error::other)?,
+        scope: RouteScope::Private,
+    };
+    assert_eq!(
+        encode(4, &Layout::host(&[HostChannel::Datagram])?, &[8])?,
+        encode(4, &Layout::host(&[peer])?, &[8])?
+    );
+    Ok(())
+}

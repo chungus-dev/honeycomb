@@ -7,7 +7,7 @@ use tokio::time::timeout;
 use super::{network::Network, wire};
 
 pub(super) const MAX_V4: usize = 65_507;
-const MAX_V6: usize = 65_527;
+pub(super) const MAX_V6: usize = 65_527;
 
 /// Bind a single local sender to a single connected datagram socket.
 ///

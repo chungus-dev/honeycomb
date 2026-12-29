@@ -1,3 +1,4 @@
+mod changes;
 mod helper;
 mod ipc;
 
@@ -17,6 +18,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
+use changes::Changes;
 use helper::Helper;
 pub(super) use helper::stage;
 
@@ -70,7 +72,13 @@ impl Prepared {
     ) -> io::Result<()> {
         self.helper.verify(&sid)?;
         let online = self.policy.connectivity();
-        let reason = session.signals.reason.clone();
+        let signals = session.signals.clone();
+        if let Some(control) = self.policy.udp_control() {
+            signals
+                .udp
+                .set(control)
+                .map_err(|_| io::ErrorKind::AlreadyExists)?;
+        }
         let (ready, result) = mpsc::sync_channel(0);
         let (stop, cancelled) = oneshot::channel();
         let client = session.process.try_clone()?;
@@ -84,13 +92,15 @@ impl Prepared {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?;
-                let expired = reason.clone();
+                let expired = signals.clone();
                 let guard = Watchdog::start(job, helper_job, deadline, move || {
-                    let _ = expired.set(ExitReason::Infrastructure);
+                    expired.finish(ExitReason::Infrastructure);
                 })?;
                 let outcome = runtime.block_on(self.run(&sid, &client, ready, cancelled, &guard));
                 if let Err(error) = &outcome {
-                    reason.get_or_init(|| failure(error));
+                    signals.finish(failure(error));
+                } else {
+                    signals.revoke_udp();
                 }
                 let watched = guard.finish();
                 drop(runtime);
@@ -136,6 +146,11 @@ impl Prepared {
         mut cancelled: oneshot::Receiver<()>,
         guard: &Watchdog,
     ) -> io::Result<()> {
+        let changes = self
+            .policy
+            .udp_control()
+            .map(Changes::subscribe)
+            .transpose()?;
         let (mut channels, endpoints) = timeout(STARTUP, self.connect()).await??;
         network::verify_offline(sid)?;
         self.policy.check_routes()?;
@@ -175,6 +190,7 @@ impl Prepared {
                     self.policy.refresh_routes()?;
                     guard.verified()?;
                 }
+                () = Changes::wait(changes.as_ref()) => self.policy.refresh_routes()?,
             }
         }
     }
@@ -246,7 +262,7 @@ impl Broker {
     }
 }
 
-fn failure(error: &io::Error) -> ExitReason {
+pub(super) fn failure(error: &io::Error) -> ExitReason {
     if let Some(cause) = error.get_ref()
         && cause.is::<honeycomb_transport::RateLimitExceeded>()
     {
@@ -257,6 +273,7 @@ fn failure(error: &io::Error) -> ExitReason {
         | io::ErrorKind::UnexpectedEof
         | io::ErrorKind::ConnectionReset => ExitReason::TransportLost,
         io::ErrorKind::PermissionDenied => ExitReason::PolicyDenied,
+        io::ErrorKind::NetworkDown => ExitReason::RouteLost,
         _ => ExitReason::Infrastructure,
     }
 }

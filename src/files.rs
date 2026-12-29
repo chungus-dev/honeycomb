@@ -4,6 +4,7 @@ mod identity;
 mod lease;
 pub(crate) mod path;
 mod stage;
+pub(crate) mod walk;
 
 use std::fs::{self, File};
 use std::io;

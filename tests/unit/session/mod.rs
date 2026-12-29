@@ -6,6 +6,7 @@ mod isolation;
 mod job;
 mod lifecycle;
 mod network;
+mod outputs;
 mod profile;
 mod restricted;
 mod system;

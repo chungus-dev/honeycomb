@@ -17,5 +17,5 @@ Staging grants access to copies. The original files keep their permissions. Wind
 
 Honeycomb checks the filtering services and rejects a client profile with a loopback exemption. The client and transport helper share a container in both network policies.
 
-- [`Host`](/guides/networking/#host-channels) connects local listeners to the host through private pipes. Only the helper listens on loopback.
+- [`Host`](/guides/networking/#host-channels) connects local listeners to the host through private pipes. A [protected UDP peer](/guides/networking/#protected-host-udp) gives the host a separate socket. The client cannot use it directly.
 - [`Restricted`](/guides/networking/) uses a host broker that owns the remote sockets and fixes their destinations before the client starts.

@@ -1,6 +1,13 @@
 use std::io;
 use std::path::Path;
 
+pub(crate) const MAX_DEPTH: usize = 64;
+
+pub(crate) fn output_depth(relative: &str, directory: bool) -> io::Result<usize> {
+    let count = relative.split(['/', '\\']).count() - usize::from(!directory);
+    MAX_DEPTH.checked_sub(count).ok_or_else(invalid)
+}
+
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "Invalid local file name")
 }
