@@ -122,7 +122,7 @@ impl Policy {
             destinations: Destinations::Remote(
                 routes
                     .iter()
-                    .map(|r| Ok((r.clone(), Egress::resolve(r.target.ip())?)))
+                    .map(|r| Ok((r.clone(), Egress::resolve(r.target.ip(), r.scope)?)))
                     .collect::<io::Result<_>>()?,
             ),
         })

@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use honeycomb_core::{FileArea, Protocol, Route, StagedFile, worker};
+use honeycomb_core::{FileArea, Protocol, Route, RouteScope, StagedFile, worker};
 
 use crate::files::{cache::Cache, path};
 use crate::{Blob, CachedBlob, WindowsSandbox, WindowsSession, manifest, process};
@@ -198,6 +198,7 @@ impl ContentStore {
             worker::PUBLIC
         };
         let route = Route {
+            scope: RouteScope::Public,
             target: request.target,
             protocol: Protocol::Connect(format!("{host}:{port}")),
             slots: 1,

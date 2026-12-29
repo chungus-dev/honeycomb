@@ -23,11 +23,25 @@ pub enum Protocol {
     Connect(String),
 }
 
+/// Address class the host permits for one endpoint. Never infer it from DNS.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RouteScope {
+    /// Public destinations subject to the broker's port and route checks.
+    #[default]
+    Public,
+    /// Only `127.0.0.1` or `::1` on the host. TCP and UDP only.
+    Loopback,
+    /// RFC 1918 IPv4 or locally assigned IPv6 ULA. TCP and UDP only.
+    Private,
+}
+
 /// Only the trusted host chooses and resolves destinations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
     /// Fixed remote IP address and port.
     pub target: SocketAddr,
+    /// The fixed target must match this scope.
+    pub scope: RouteScope,
     /// Transport accepted by this listener.
     pub protocol: Protocol,
     /// Concurrent streams, or exactly one sender for UDP.

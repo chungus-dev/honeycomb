@@ -1,3 +1,5 @@
+mod local;
+
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -6,7 +8,7 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use honeycomb_core::{ENDPOINTS_FILE, FileArea, Launch, Protocol, Route, StagedFile};
+use honeycomb_core::{ENDPOINTS_FILE, FileArea, Launch, Protocol, Route, RouteScope, StagedFile};
 use windows_sys::Win32::System::Threading::TerminateProcess;
 
 use super::network::expect_blocked;
@@ -21,23 +23,23 @@ const ECHO_TARGETS: [&str; 2] = ["192.0.2.10:41018", "[2001:db8:2::a]:41018"];
 struct Fixture {
     image: PathBuf,
     helper: PathBuf,
-    server: String,
     routes: Vec<Route>,
 }
 
 impl Fixture {
     fn new() -> io::Result<Self> {
         let (server, target) = fixtures::server()?;
-        let helper = fixtures::helper()?;
         let mut routes = vec![Route {
+            scope: RouteScope::Public,
             target,
-            protocol: Protocol::Connect(server.clone()),
+            protocol: Protocol::Connect(server),
             slots: 2,
         }];
         if env::var_os("HONEYCOMB_TEST_ECHO").is_some() {
             for addr in ECHO_TARGETS {
                 for protocol in [Protocol::Tcp, Protocol::Udp] {
                     routes.push(Route {
+                        scope: RouteScope::Public,
                         target: addr.parse().map_err(io::Error::other)?,
                         protocol,
                         slots: 1,
@@ -45,10 +47,13 @@ impl Fixture {
                 }
             }
         }
+        Self::with_routes(routes)
+    }
+
+    fn with_routes(routes: Vec<Route>) -> io::Result<Self> {
         Ok(Self {
             image: env::current_exe()?,
-            helper,
-            server,
+            helper: fixtures::helper()?,
             routes,
         })
     }
@@ -192,10 +197,10 @@ fn explicit_routes_only() -> io::Result<()> {
         }
     }
     let input = sandbox.home.with_extension("txt");
-    fs::write(
-        &input,
-        format!("{} {}", fixture.server, fixture.routes[0].target),
-    )?;
+    let Protocol::Connect(server) = &fixture.routes[0].protocol else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    fs::write(&input, format!("{server} {}", fixture.routes[0].target))?;
     let files = [
         fixture.file(),
         StagedFile {

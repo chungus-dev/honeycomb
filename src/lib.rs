@@ -44,8 +44,8 @@ pub use cache_index::CacheUsage;
 #[cfg(windows)]
 pub use honeycomb_core::{
     CancelLaunch, ENDPOINTS_FILE, EmergencyShortcut, FileArea, HostChannel, Launch,
-    PresentationOptions, PresentationResult, Protocol, Route, Sandbox, SandboxError, SandboxPolicy,
-    SandboxSession, SessionPaths, StagedFile,
+    PresentationOptions, PresentationResult, Protocol, Route, RouteScope, Sandbox, SandboxError,
+    SandboxPolicy, SandboxSession, SessionPaths, StagedFile,
 };
 #[cfg(windows)]
 pub use honeycomb_transport::{HostDatagram, MAX_SLOTS, NetworkLimits};

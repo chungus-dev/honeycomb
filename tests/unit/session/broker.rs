@@ -1,4 +1,4 @@
-use honeycomb_core::{Protocol, Route, SandboxError};
+use honeycomb_core::{Protocol, Route, RouteScope, SandboxError};
 
 use super::*;
 
@@ -23,6 +23,7 @@ impl Fixture {
     ) -> io::Result<(SuspendedClient, Prepared)> {
         let policy = Policy::with_limits(
             &[Route {
+                scope: RouteScope::Public,
                 target: self.target,
                 protocol: Protocol::Tcp,
                 slots: 1,

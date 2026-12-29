@@ -12,16 +12,18 @@ A client that downloads assets and exchanges datagrams with the same server can 
 ```rust
 use std::net::SocketAddr;
 
-use honeycomb::{Protocol, Route};
+use honeycomb::{Protocol, Route, RouteScope};
 
 pub fn server_routes(server: SocketAddr) -> [Route; 2] {
     [
         Route {
+            scope: RouteScope::Public,
             target: server,
             protocol: Protocol::Tcp,
             slots: 2,
         },
         Route {
+            scope: RouteScope::Public,
             target: server,
             protocol: Protocol::Udp,
             slots: 1,
@@ -76,10 +78,25 @@ Each [`HostChannel`](/api/networking/#hostchannel) uses one [slot](/api/networki
 
 The session owns all channels. On shutdown, pending reads finish once buffered data drains. Apply a deadline to application exchanges. All channels share the [session rate limits](/guides/limits/#network). Treat each message as untrusted input. Any code running in the client can use its channels.
 
-## Route restrictions
+## Route scope
 
-- TCP and CONNECT cannot share a remote socket address. CONNECT accepts only the configured ASCII `host:port`. The client handles TLS inside the tunnel.
-- Rejected destinations include loopback, private IPv4 addresses and ports `0`, `53`, `853`, `5353` and `5355`.
+Each [Route](/api/networking/#route) grants access to one IP, port and protocol for the session. The host must set [RouteScope](/api/networking/#routescope) on every route. A mismatch rejects the entire policy before the client starts.
+
+| Scope      | Destination                                         | Protocols         |
+| ---------- | --------------------------------------------------- | ----------------- |
+| `Public`   | Public address through a gateway                    | TCP, UDP, CONNECT |
+| `Loopback` | `127.0.0.1` or `::1` on this computer               | TCP, UDP          |
+| `Private`  | Another device in RFC 1918 IPv4 space or `fd00::/8` | TCP, UDP          |
+
+For a local server, use its numeric loopback address and set `scope: RouteScope::Loopback` on each required route. The client still connects to the listener from the endpoints file. Only the broker connects to the server.
+
+For a private server, use its LAN address. The broker rejects the host’s own LAN address and checks IPv4 subnet boundaries against the route and, for direct connections, the adapter. A gateway can hide the remote subnet mask.
+
+Choose the scope independently of DNS results, redirects and client input. The broker never resolves the destination again. A fixed address cannot authenticate a service that takes over the same port. Local services see the host as their peer.
+
+Ports `0`, `53`, `853`, `5353` and `5355` are blocked in every scope. Link-local, multicast, IPv4-mapped IPv6 and the service ranges `fd00:ec2::/32` and `fd20:ce::/32` are excluded.
+
+TCP and CONNECT cannot share a target. CONNECT checks the exact ASCII `host:port` and leaves TLS to the client. [Content downloads](/guides/content/) use public CONNECT routes only.
 
 ## Connectivity loss
 
